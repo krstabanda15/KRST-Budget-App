@@ -7,6 +7,7 @@
 .auth-card{width:min(100%,440px);padding:clamp(25px,5vw,38px);border-color:#e3e8e0;border-radius:26px;box-shadow:0 24px 70px #233d2e12}
 .auth-card .brand{font-size:37px;color:#233d2e}.auth-card .brand span{color:#a8b97e}.auth-kicker{color:#758575;font-weight:700;letter-spacing:1.55px}.auth-card h1{color:#25372d;font-size:clamp(25px,5vw,30px);letter-spacing:-.8px}.auth-card>p:not(.auth-kicker){line-height:1.6;color:#788579}
 .auth-card .field-label{margin-top:17px;color:#69766b}.auth-input{min-height:47px;border-color:#dfe5dd;border-radius:12px;background:#fbfcfa}.auth-input:focus{border-color:#8da88b;box-shadow:0 0 0 3px #8da88b24;outline:0}.auth-submit{width:100%;min-height:48px;margin-top:15px;border-radius:12px;background:#31533e}.auth-toggle{padding-top:20px;color:#737f74}.auth-toggle b{color:#31533e}
+.auth-link{display:block;margin:12px auto 0;padding:4px;border:0;background:transparent;color:#31533e;font-size:12px;font-weight:650;cursor:pointer}.auth-link[hidden]{display:none}
 .app-notice{max-width:min(560px,calc(100vw - 32px));line-height:1.5}
 .tutorial-card{border:1px solid #e3e8e0;border-radius:25px}.tutorial-mark{background:#e7eee4;color:#31533e}.tutorial-card .save{background:#31533e}
 @media(max-width:480px){.auth-screen{padding:16px}.auth-card{border-radius:22px}.app-notice{left:12px;right:12px;max-width:none}.tutorial-card{padding:23px}}
