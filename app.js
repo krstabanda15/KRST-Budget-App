@@ -4,9 +4,12 @@
   const db = window.supabase?.createClient && window.KRST_SUPABASE_URL && window.KRST_SUPABASE_PUBLISHABLE_KEY
     ? window.supabase.createClient(window.KRST_SUPABASE_URL, window.KRST_SUPABASE_PUBLISHABLE_KEY)
     : null;
-  const state = { user: null, profile: null, workspaces: [], workspace: null, wallets: [], categories: [], transactions: [], members: [], spent: [] };
+  const state = { user: null, profile: null, workspaces: [], workspace: null, wallets: [], categories: [], transactions: [], members: [], spent: [], transactionOffset: 0, transactionHasMore: false, loadingMoreTransactions: false, memberRole: 'viewer' };
   let initializingUser = null;
   let initializationTask = null;
+  let editingTransactionId = null;
+  let editingCategoryId = null;
+  let editingWalletId = null;
   const localDate = (date = new Date()) => { const year=date.getFullYear(), month=String(date.getMonth()+1).padStart(2,'0'), day=String(date.getDate()).padStart(2,'0'); return `${year}-${month}-${day}`; };
   const money = value => `₱${Number(value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
@@ -14,7 +17,7 @@
   function notice(message, error = false) { const el = $('#app-notice'); el.textContent = message; el.classList.toggle('notice-error', error); el.hidden = false; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { el.hidden = true; }, 4500); }
   function setSignedIn(yes) { $('#auth-screen').hidden = yes; $('.sidebar').hidden = !yes; $('#app-main').hidden = !yes; $('.mobile-nav').hidden = !yes; $('.add-button').hidden = !yes; }
   function currentName() { return state.profile?.full_name || state.user?.user_metadata?.full_name || 'Kim Reuben Tabanda'; }
-  function setGreeting() { $('#greeting').textContent = `Good morning, ${currentName()}`; $('.account strong').textContent = currentName(); $('.account small').textContent = state.user?.email || ''; $('.avatar').textContent = currentName().slice(0,1).toUpperCase(); }
+  function setGreeting() { const hour=new Date().getHours(), greeting=hour<12?'Good morning':hour<18?'Good afternoon':'Good evening'; $('#greeting').textContent = `${greeting}, ${currentName()}`; $('.account strong').textContent = currentName(); $('.account small').textContent = state.user?.email || ''; $('.avatar').textContent = currentName().slice(0,1).toUpperCase(); }
   function makeOption(item, selected = '') { return new Option(item.name, item.id, false, item.id === selected); }
   function checked(result) { if (result.error) throw result.error; return result.data; }
   async function ensureWorkspace(name, type) {
@@ -71,7 +74,7 @@
       setSignedIn(true); setGreeting(); $('#today-label').textContent = new Date().toLocaleDateString('en-PH',{ weekday:'long', month:'long', day:'numeric' }).toUpperCase(); syncPageFromLocation();
       await loadWorkspace();
     } catch (error) {
-      setSignedIn(true); setGreeting(); notice(`Supabase setup could not finish: ${error.message}. Check that supabase/schema.sql has been applied.`, true);
+      setSignedIn(true); setGreeting(); $('#home-overview').hidden=true; $('#home-activity').hidden=true; $('#secondary-view').hidden=false; $('#secondary-view').innerHTML=`<section class="settings-form load-error" role="alert"><h2>We couldn’t load this budget</h2><p>${esc(error.message)}</p><p>Check the Supabase schema and project URL, then reload the page.</p><button class="small-save" type="button" data-action="reload-app">Try again</button></section>`; notice(`Supabase setup could not finish: ${error.message}. Check that supabase/schema.sql has been applied.`, true);
     }
   }
   async function loadWorkspace() {
@@ -79,29 +82,83 @@
     $('#workspace-name').textContent = state.workspace.name; $('#workspace-type').textContent = state.workspace.type === 'shared' ? 'Shared budget' : 'Personal budget';
     const id = state.workspace.id;
     const [wallets, categories, transactions, members] = await Promise.all([
-      db.from('wallets').select('id,name,type,balance,is_private,owner_id').eq('workspace_id', id).order('created_at'),
+      db.from('wallets').select('id,name,type,balance,is_private,owner_id,archived_at').eq('workspace_id', id).order('created_at'),
       db.from('categories').select('id,name,icon,monthly_limit').eq('workspace_id', id).order('name'),
-      db.from('transactions').select('id,type,amount,note,transfer_id,transaction_date,created_at,logged_by_user_id,wallet_id,category_id').eq('workspace_id', id).order('created_at',{ascending:false}).limit(50),
+      db.from('transactions').select('id,type,amount,note,transfer_id,transaction_date,created_at,logged_by_user_id,wallet_id,category_id').eq('workspace_id', id).order('created_at',{ascending:false}).order('id',{ascending:true}).limit(50),
       db.from('workspace_members').select('user_id,role,profiles!workspace_members_user_id_profiles_fkey(full_name)').eq('workspace_id', id)
     ]);
-    state.wallets = checked(wallets) || []; state.categories = checked(categories) || []; state.transactions = checked(transactions) || []; state.members = checked(members) || [];
+    state.wallets = checked(wallets) || []; state.categories = checked(categories) || []; state.transactions = checked(transactions) || []; state.transactionOffset=state.transactions.length; state.transactionHasMore=state.transactionOffset===50; state.members = checked(members) || []; state.memberRole=state.members.find(m=>m.user_id===state.user.id)?.role||'viewer'; $('.add-button').hidden=state.memberRole==='viewer';
     const start = new Date(); start.setDate(1); const date = localDate(start);
-    const spending = checked(await db.from('transactions').select('category_id,type,amount').eq('workspace_id',id).gte('transaction_date',date).lte('transaction_date',localDate())) || [];
+    const spending=[]; let spendingOffset=0, spendingPage;
+    do {
+      spendingPage=checked(await db.from('transactions').select('category_id,type,amount,note').eq('workspace_id',id).gte('transaction_date',date).lte('transaction_date',localDate()).order('id').range(spendingOffset,spendingOffset+999))||[];
+      spending.push(...spendingPage); spendingOffset+=spendingPage.length;
+    } while(spendingPage.length===1000);
     state.spent = spending.filter(t => t.type === 'expense' && !String(t.note || '').startsWith('[Transfer]'));
     render();
   }
   function spentFor(categoryId) { return state.spent.filter(t => t.category_id === categoryId).reduce((sum,t) => sum + Number(t.amount),0); }
-  function budgetRows(items) {
+  function budgetRows(items, interactive = false) {
     if (!items.length) return '<p class="empty-state">No categories yet. Add one below.</p>';
-    return items.map(c => { const spent=spentFor(c.id), limit=Number(c.monthly_limit); const pct=limit?Math.min(100,spent/limit*100):0; const color=pct>=100?'#c96b5e':pct>=80?'#d6a650':'#6d8b75'; return `<div class="budget-row"><span>${esc(c.icon || '•')}</span><div><div class="budget-line"><b>${esc(c.name)}</b><strong>${money(spent)} <i>/ ${limit?money(limit):'No limit'}</i></strong></div><div class="track"><div style="width:${pct}%;background:${color}"></div></div></div></div>`; }).join('');
+    return items.map(c => { const spent=spentFor(c.id), limit=Number(c.monthly_limit); const pct=limit?Math.min(100,spent/limit*100):0; const color=pct>=100?'#c96b5e':pct>=80?'#d6a650':'#6d8b75'; return `<div class="budget-row"><span>${esc(c.icon || '•')}</span><div><div class="budget-line"><b>${esc(c.name)}</b><strong>${money(spent)} <i>/ ${limit?money(limit):'No limit'}</i></strong></div><div class="track"><div style="width:${pct}%;background:${color}"></div></div></div>${interactive&&state.memberRole!=='viewer'?`<button type="button" class="tx-action" data-action="edit-limit" data-id="${esc(c.id)}">Edit limit</button>`:''}</div>`; }).join('');
   }
   function transactionRows(items) {
     if (!items.length) return '<p class="empty-state">No transactions yet. Use + to add your first one.</p>';
-    return items.map(t => { const wallet=state.wallets.find(w=>w.id===t.wallet_id), cat=state.categories.find(c=>c.id===t.category_id); const amount=Number(t.amount); const type=t.type, isTransfer=String(t.note||'').startsWith('[Transfer]'); const title=isTransfer?String(t.note).replace(/^\[Transfer\]\s*/, ''):(t.note || cat?.name || type); return `<div class="transaction"><span class="tx-icon">${isTransfer?'↔️':type==='income'?'💼':'🧾'}</span><div class="tx-info"><b>${esc(title)}</b><small>${isTransfer?'Transfer':esc(cat?.name || type)} · ${esc(wallet?.name || 'Wallet')} · ${t.logged_by_user_id===state.user.id?'You':'Household'} · ${esc(t.transaction_date)}</small></div><strong class="${type==='income'?'income':'expense'}">${type==='income'?'+':'−'}${money(amount)}</strong></div>`; }).join('');
+    const rows=[], used=new Set();
+    for (const item of items) {
+      if (used.has(item.id)) continue;
+      let t=item, other=null;
+      if (item.transfer_id) other=items.find(row=>row.id!==item.id&&row.transfer_id===item.transfer_id);
+      if (other) {
+        if (item.type==='income'&&other.type==='expense') continue;
+        used.add(item.id); used.add(other.id);
+        if (item.type==='income') t=other;
+      } else used.add(item.id);
+      const wallet=state.wallets.find(w=>w.id===t.wallet_id), cat=state.categories.find(c=>c.id===t.category_id), isTransfer=Boolean(t.transfer_id)||String(t.note||'').startsWith('[Transfer]');
+      const destination=other?state.wallets.find(w=>w.id===(t.id===item.id?other.wallet_id:item.wallet_id)):null;
+      const title=isTransfer?(String(t.note||'').replace(/^\[Transfer\]\s*/, '')||`${wallet?.name||'Wallet'}${destination?` → ${destination.name}`:''}`):(t.note || cat?.name || t.type);
+      const sign=isTransfer?'':t.type==='income'?'+':'−', amountClass=t.type==='income'?'income':'expense';
+      const controls=state.memberRole==='viewer'?'':`<div class="tx-actions">${isTransfer?'':`<button type="button" class="tx-action" data-action="edit-transaction" data-id="${esc(t.id)}">Edit</button>`}<button type="button" class="tx-action danger" data-action="delete-transaction" data-id="${esc(t.id)}">Delete</button></div>`;
+      rows.push(`<div class="transaction" data-transaction-id="${esc(t.id)}"><span class="tx-icon">${isTransfer?'↔️':t.type==='income'?'💼':'🧾'}</span><div class="tx-info"><b>${esc(title)}</b><small>${isTransfer?'Transfer':esc(cat?.name || t.type)} · ${esc(wallet?.name || 'Wallet')} · ${t.logged_by_user_id===state.user.id?'You':'Household'} · ${esc(t.transaction_date)}</small></div><strong class="${amountClass}">${sign}${money(t.amount)}</strong>${controls}</div>`);
+    }
+    return rows.join('');
+  }
+  function filteredTransactions() {
+    const search=$('#transaction-search')?.value.trim().toLowerCase()||'', filter=$('#transaction-filter')?.value||'all', from=$('#transaction-from')?.value||'', to=$('#transaction-to')?.value||'';
+    return state.transactions.filter(t=>{
+      const isTransfer=Boolean(t.transfer_id)||String(t.note||'').startsWith('[Transfer]');
+      const typeMatches=filter==='all'||(filter==='transfer'?isTransfer:!isTransfer&&t.type===filter);
+      if(!typeMatches||(from&&t.transaction_date<from)||(to&&t.transaction_date>to))return false;
+      if(!search)return true;
+      const wallet=state.wallets.find(w=>w.id===t.wallet_id), category=state.categories.find(c=>c.id===t.category_id);
+      return [t.note,wallet?.name,category?.name,t.transaction_date,t.type].some(value=>String(value||'').toLowerCase().includes(search));
+    });
+  }
+  async function loadMoreTransactions() {
+    if(state.loadingMoreTransactions||!state.transactionHasMore)return false;
+    state.loadingMoreTransactions=true;
+    try {
+      const rows=checked(await db.from('transactions').select('id,type,amount,note,transfer_id,transaction_date,created_at,logged_by_user_id,wallet_id,category_id').eq('workspace_id',state.workspace.id).order('created_at',{ascending:false}).order('id',{ascending:true}).range(state.transactionOffset,state.transactionOffset+49))||[];
+      const filters=['transaction-search','transaction-filter','transaction-from','transaction-to'].map(id=>document.getElementById(id)?.value||'');
+      state.transactions.push(...rows); state.transactionOffset+=rows.length; state.transactionHasMore=rows.length===50;
+      renderPage('transactions');
+      ['transaction-search','transaction-filter','transaction-from','transaction-to'].forEach((id,index)=>{const field=document.getElementById(id);if(field)field.value=filters[index];});
+      $('#transaction-list').innerHTML=transactionRows(filteredTransactions());
+      return true;
+    } catch(error) { notice(`Could not load more transactions: ${error.message}`,true); return false; }
+    finally { state.loadingMoreTransactions=false; }
+  }
+  async function exportTransactions() {
+    try {
+      while(state.transactionHasMore) if(!await loadMoreTransactions()) return;
+      const quote=value=>{let text=String(value??'');if(/^[\s]*[=+\-@]/.test(text))text=`'${text}`;return `"${text.replace(/"/g,'""')}"`;};
+      const lines=[['Date','Type','Amount','Wallet','Category','Note','Logged by'],...state.transactions.map(t=>[t.transaction_date,t.transfer_id?'transfer':t.type,t.amount,state.wallets.find(w=>w.id===t.wallet_id)?.name||'',state.categories.find(c=>c.id===t.category_id)?.name||'',t.note||'',t.logged_by_user_id===state.user.id?'You':'Household'])];
+      const blob=new Blob([lines.map(row=>row.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}), link=document.createElement('a'); link.href=URL.createObjectURL(blob); link.download=`krst-transactions-${localDate()}.csv`; link.click(); setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    } catch(error) { notice(`Could not export transactions: ${error.message}`,true); }
   }
   function render() {
-    const total=state.wallets.reduce((sum,w)=>sum+Number(w.balance),0), spent=state.spent.reduce((sum,t)=>sum+Number(t.amount),0), limits=state.categories.reduce((sum,c)=>sum+Number(c.monthly_limit),0);
-    $('#total').textContent=money(total); $('#wallet-count').textContent=`${state.wallets.length} ${state.wallets.length===1?'wallet':'wallets'}`;
+    const activeWallets=state.wallets.filter(w=>!w.archived_at), total=activeWallets.reduce((sum,w)=>sum+Number(w.balance),0), spent=state.spent.reduce((sum,t)=>sum+Number(t.amount),0), limits=state.categories.reduce((sum,c)=>sum+Number(c.monthly_limit),0);
+    $('#total').textContent=money(total); $('#wallet-count').textContent=`${activeWallets.length} ${activeWallets.length===1?'wallet':'wallets'}`;
     $('#monthly-spend').innerHTML=`${money(spent)} <span>${limits?`of ${money(limits)}`:'spent this month'}</span>`; $('#spend-progress').style.width=`${limits?Math.min(100,spent/limits*100):0}%`;
     $('#budget-preview').innerHTML=budgetRows(state.categories.slice(0,3)); $('#transactions').innerHTML=transactionRows(state.transactions.slice(0,8));
     fillTransactionSelectors();
@@ -109,13 +166,13 @@
   }
   function fillTransactionSelectors() {
     const from=$('#wallet').value, to=$('#to-wallet').value, cat=$('#category').value;
-    $('#wallet').replaceChildren(...state.wallets.map(w=>makeOption(w,from))); $('#to-wallet').replaceChildren(...state.wallets.map(w=>makeOption(w,to)));
+    const activeWallets=state.wallets.filter(w=>!w.archived_at); $('#wallet').replaceChildren(...activeWallets.map(w=>makeOption(w,from))); $('#to-wallet').replaceChildren(...activeWallets.map(w=>makeOption(w,to)));
     $('#category').replaceChildren(...state.categories.map(c=>makeOption(c,cat)));
   }
   function goPage(name) {
-    const allowedPages = new Set(['home', 'budgets', 'wallets', 'settings']);
+    const allowedPages = new Set(['home', 'transactions', 'budgets', 'wallets', 'settings']);
     if (!allowedPages.has(name)) name = 'home';
-    const home=name==='home'; $('#home-overview').hidden=!home; $('#home-activity').hidden=!home; $('#secondary-view').hidden=home; $('.add-button').hidden=false;
+    const home=name==='home'; $('#home-overview').hidden=!home; $('#home-activity').hidden=!home; $('#secondary-view').hidden=home; $('.add-button').hidden=state.memberRole==='viewer';
     document.querySelectorAll('.sidebar nav a,.mobile-nav a').forEach(a=>{ const active=a.getAttribute('href')===`#${name}`; a.classList.toggle(a.closest('.mobile-nav')?'selected':'active',active); if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current'); });
     $('#greeting').textContent=home?`Good morning, ${currentName()}`:name[0].toUpperCase()+name.slice(1);
     if (!home) renderPage(name);
@@ -123,7 +180,7 @@
   }
   function syncPageFromLocation() {
     const requested = location.hash.slice(1).toLowerCase();
-    const page = ['home','budgets','wallets','settings'].includes(requested) ? requested : 'home';
+    const page = ['home','transactions','budgets','wallets','settings'].includes(requested) ? requested : 'home';
     const home=page==='home'; $('#home-overview').hidden=!home; $('#home-activity').hidden=!home; $('#secondary-view').hidden=home;
     document.querySelectorAll('.sidebar nav a,.mobile-nav a').forEach(a=>{ const active=a.getAttribute('href')===`#${page}`; a.classList.toggle(a.closest('.mobile-nav')?'selected':'active',active); if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current'); });
     $('#greeting').textContent=home?`Good morning, ${currentName()}`:page[0].toUpperCase()+page.slice(1);
@@ -131,46 +188,115 @@
   }
   function renderPage(name) {
     const view=$('#secondary-view');
-    if (name==='budgets') {
-      view.innerHTML=`<div class="page-heading"><div><h2>Budgets</h2><p>Monthly category limits and spending</p></div><button class="save" data-action="add-category">+ Add Category / Edit Limit</button></div><div class="manager-list">${budgetRows(state.categories)}</div>`;
+    if (name==='transactions') {
+      view.innerHTML=`<div class="page-heading"><div><h2>Transactions</h2><p>Activity recorded in ${esc(state.workspace?.name)}</p></div><button class="small-save" data-action="export-transactions">Export CSV</button></div><div class="transaction-filters"><input id="transaction-search" type="search" placeholder="Search notes, wallets, categories" aria-label="Search transactions"><select id="transaction-filter" aria-label="Filter transaction type"><option value="all">All types</option><option value="expense">Expenses</option><option value="income">Income</option><option value="transfer">Transfers</option></select><input id="transaction-from" type="date" aria-label="Transactions from date"><input id="transaction-to" type="date" aria-label="Transactions through date"></div><div class="transactions" id="transaction-list">${transactionRows(filteredTransactions())}</div><button class="small-save load-more" data-action="load-more-transactions" ${state.transactionHasMore?'':'hidden'}>Load more</button>`;
+    } else if (name==='budgets') {
+      const editing=state.categories.find(c=>c.id===editingCategoryId);
+      view.innerHTML=`<div class="page-heading"><div><h2>Budgets</h2><p>Monthly category limits and spending</p></div></div><form id="category-form" ${state.memberRole==='viewer'?'hidden':''} class="inline-form"><input type="hidden" name="id" value="${esc(editing?.id||'')}"><label class="form-control">Category name<input name="name" maxlength="40" value="${esc(editing?.name||'')}" placeholder="e.g. Dining out" required></label><label class="form-control">Monthly limit<input name="limit" type="number" min="0" step="0.01" value="${esc(editing?.monthly_limit??0)}" required></label><button class="save" type="submit">${editing?'Save limit':'Add category'}</button>${editing?'<button class="small-save" type="button" data-action="cancel-category-edit">Cancel</button>':''}</form><div class="manager-list">${budgetRows(state.categories,true)}</div>`;
     } else if (name==='wallets') {
-      view.innerHTML=`<div class="page-heading"><div><h2>Wallets</h2><p>Balances in ${esc(state.workspace?.name)}</p></div><button class="save" data-action="add-wallet">+ Add Wallet</button></div><div class="wallet-filter"><button class="small-save wallet-scope active" data-scope="all">All</button><button class="small-save wallet-scope" data-scope="private">Private</button><button class="small-save wallet-scope" data-scope="shared">Shared</button></div><div class="manager-list wallet-manager">${walletRows('all')}</div>`;
+      const editing=state.wallets.find(w=>w.id===editingWalletId);
+      view.innerHTML=`<div class="page-heading"><div><h2>Wallets</h2><p>Balances in ${esc(state.workspace?.name)}</p></div></div><form id="wallet-form" ${state.memberRole==='viewer'?'hidden':''} class="inline-form"><input type="hidden" name="id" value="${esc(editing?.id||'')}"><label class="form-control">Wallet name<input name="name" maxlength="40" value="${esc(editing?.name||'')}" placeholder="e.g. Main bank" required></label><label class="form-control">Type<select name="type"><option value="cash" ${editing?.type==='cash'?'selected':''}>Cash</option><option value="bank" ${editing?.type==='bank'?'selected':''}>Bank</option><option value="ewallet" ${editing?.type==='ewallet'?'selected':''}>E-wallet</option></select></label>${editing?`<p class="form-hint">Current balance: ${money(editing.balance)}. Add a transaction to change it.</p>`:`<label class="form-control">Opening balance<input name="balance" type="number" min="0" step="0.01" value="0" required></label>`}<label class="check-control"><input name="private" type="checkbox" ${editing?.is_private?'checked':''}> Private wallet</label><button class="save" type="submit">${editing?'Save wallet':'Add wallet'}</button>${editing?'<button class="small-save" type="button" data-action="cancel-wallet-edit">Cancel</button>':''}</form><div class="wallet-filter"><button class="small-save wallet-scope active" data-scope="all">Active</button><button class="small-save wallet-scope" data-scope="private">Private</button><button class="small-save wallet-scope" data-scope="shared">Shared</button><button class="small-save wallet-scope" data-scope="archived">Archived</button></div><div class="manager-list wallet-manager">${walletRows('all')}</div>`;
     } else if (name==='settings') {
       const invite=state.workspace?.invite_code || 'Personal workspace';
-      view.innerHTML=`<div class="page-heading"><div><h2>Settings</h2><p>Profile and household access</p></div></div><section class="settings-form"><h3>Profile</h3><p>${esc(currentName())}<br>${esc(state.user?.email||'')}</p></section><section class="settings-form"><h3>Current workspace invite code</h3><div class="invite-line"><strong>${esc(invite)}</strong><button class="small-save" data-action="copy-code" ${state.workspace?.invite_code?'':'disabled'}>Copy Code</button></div><p>${state.workspace?.invite_code?'Share this code with household members.':'Invite codes are available for shared workspaces.'}</p></section><section class="settings-form"><h3>Household members</h3><div class="member-list">${state.members.map(m=>`<div class="member-row"><span>${esc(m.profiles?.full_name|| (m.user_id===state.user.id?currentName():'KRST member'))}</span><b>${esc(m.role[0].toUpperCase()+m.role.slice(1))}</b></div>`).join('')}</div></section>`;
+      view.innerHTML=`<div class="page-heading"><div><h2>Settings</h2><p>Profile and household access</p></div></div><section class="settings-form"><h3>Profile</h3><p>${esc(state.user?.email||'')}</p><form id="profile-form" class="inline-form"><label class="form-control">Display name<input name="full_name" maxlength="80" value="${esc(currentName())}" required></label><button class="save" type="submit">Save name</button></form></section><section class="settings-form"><h3>Current workspace invite code</h3><div class="invite-line"><strong>${esc(invite)}</strong><span><button class="small-save" data-action="copy-code" ${state.workspace?.invite_code?'':'disabled'}>Copy Code</button>${state.memberRole==='admin'&&state.workspace?.invite_code?'<button class="small-save" data-action="rotate-invite">New Code</button>':''}</span></div><p>${state.workspace?.invite_code?'Share this code with household members. A new code invalidates the old one.':'Invite codes are available for shared workspaces.'}</p></section><section class="settings-form"><h3>Household members</h3><div class="member-list">${state.members.map(m=>{const manageable=state.memberRole==='admin'&&m.user_id!==state.user.id;return `<div class="member-row"><span>${esc(m.profiles?.full_name|| (m.user_id===state.user.id?currentName():'KRST member'))}</span>${manageable?`<select class="member-role-select" data-user-id="${esc(m.user_id)}" aria-label="Role for ${esc(m.profiles?.full_name||'member')}"><option value="admin" ${m.role==='admin'?'selected':''}>Admin</option><option value="contributor" ${m.role==='contributor'?'selected':''}>Contributor</option><option value="viewer" ${m.role==='viewer'?'selected':''}>Viewer</option></select><button class="tx-action danger" data-action="remove-member" data-user-id="${esc(m.user_id)}">Remove</button>`:`<b>${esc(m.role[0].toUpperCase()+m.role.slice(1))}${m.user_id===state.user.id?' · You':''}</b>`}</div>`;}).join('')}</div></section>`;
     } else { view.innerHTML='<p class="empty-state">This page is unavailable.</p>'; }
   }
-  function walletRows(scope) { const list=state.wallets.filter(w=>scope==='all'||(scope==='private'?w.is_private:!w.is_private)); return list.length?list.map(w=>`<div class="manager-row"><b>${esc(w.name)} · ${esc(w.type)}</b><strong>${money(w.balance)}</strong><span>${w.is_private?'Private':'Shared'}</span></div>`).join(''):'<p class="empty-state">No wallets in this view.</p>'; }
-  function showOverlay(id) { $(`#${id}`).hidden=false; }
-  function closeOverlay(id) { $(`#${id}`).hidden=true; }
-  function transactionType(type) { document.querySelectorAll('#transaction-types button').forEach(b=>{const selected=b.dataset.type===type;b.classList.toggle('chosen',selected);b.setAttribute('aria-pressed',String(selected));}); const transfer=type==='transfer'; $('#category-wrap').hidden=transfer; $('#to-wallet-wrap').hidden=!transfer; $('#category').required=!transfer; $('#to-wallet').required=transfer; $('#modal-copy').textContent=transfer?'Move funds between two wallets.':`Log an ${type}.`; }
+  function walletRows(scope, showActions = true) {
+    const list=state.wallets.filter(w=>scope==='archived'?Boolean(w.archived_at):!w.archived_at&&(scope==='all'||(scope==='private'?w.is_private:!w.is_private)));
+    return list.length?list.map(w=>{const own=showActions&&w.owner_id===state.user.id&&state.memberRole!=='viewer';const actions=own?`<div class="tx-actions"><button class="tx-action" data-action="edit-wallet" data-id="${esc(w.id)}">Edit</button><button class="tx-action" data-action="archive-wallet" data-id="${esc(w.id)}">${w.archived_at?'Restore':'Archive'}</button></div>`:'';return `<div class="manager-row"><b>${esc(w.name)} · ${esc(w.type)}</b><strong>${money(w.balance)}</strong><span>${w.archived_at?'Archived':w.is_private?'Private':'Shared'}</span>${actions}</div>`;}).join(''):'<p class="empty-state">No wallets in this view.</p>';
+  }
+  let overlayReturnFocus=null;
+  function showOverlay(id) { overlayReturnFocus=document.activeElement; const overlay=$(`#${id}`); overlay.hidden=false; overlay.querySelector('.close')?.focus(); }
+  function closeOverlay(id) { $(`#${id}`).hidden=true; if(overlayReturnFocus?.isConnected)overlayReturnFocus.focus(); }
+  function transactionType(type) { if(type==='transfer'&&state.wallets.filter(w=>!w.archived_at).length<2){notice('Add a second active wallet before recording a transfer.',true);type='expense';} document.querySelectorAll('#transaction-types button').forEach(b=>{const selected=b.dataset.type===type;b.classList.toggle('chosen',selected);b.setAttribute('aria-pressed',String(selected));}); const transfer=type==='transfer'; $('#category-wrap').hidden=transfer; $('#to-wallet-wrap').hidden=!transfer; $('#category').required=!transfer; $('#to-wallet').required=transfer; $('#modal-copy').textContent=transfer?'Move funds between two wallets.':`Log an ${type}.`; }
   async function saveTransaction(event) {
     event.preventDefault(); const formElement=event.currentTarget, form=new FormData(formElement), type=$('#transaction-types .chosen').dataset.type, amount=Number(form.get('amount')), walletId=form.get('wallet'), categoryId=form.get('category'), note=String(form.get('note')||'').trim(), date=form.get('date');
     if (!Number.isFinite(amount)||!(amount>0)) return; const button=$('#save-transaction'); button.disabled=true;
     try {
       if (type==='transfer') {
+        if (editingTransactionId) throw new Error('Transfers must be deleted and re-entered to change them.');
         const toId=form.get('toWallet'); if (toId===walletId) throw new Error('Choose two different wallets for a transfer.');
         const source=state.wallets.find(w=>w.id===walletId), destination=state.wallets.find(w=>w.id===toId);
-        const transferNote=`[Transfer] ${note||`${source?.name} → ${destination?.name}`}`;
-        const common={ workspace_id:state.workspace.id, logged_by_user_id:state.user.id, amount, transaction_date:date, note:transferNote };
+        const safeTransferNote=(source?.is_private||destination?.is_private)?'Wallet transfer':(note||`${source?.name} → ${destination?.name}`);
+        const transferNote=`[Transfer] ${safeTransferNote}`;
+        const transferId=crypto.randomUUID(), common={ workspace_id:state.workspace.id, logged_by_user_id:state.user.id, amount, transaction_date:date, note:transferNote, transfer_id:transferId };
         checked(await db.from('transactions').insert([{...common,wallet_id:walletId,type:'expense'},{...common,wallet_id:toId,type:'income'}]));
-      } else checked(await db.from('transactions').insert({workspace_id:state.workspace.id,wallet_id:walletId,category_id:categoryId||null,logged_by_user_id:state.user.id,type,amount,note:note||null,transaction_date:date}));
-      formElement.reset(); $('#transaction-date').value=localDate(); transactionType('expense'); closeOverlay('overlay'); await loadWorkspace(); notice('Transaction saved to Supabase.');
+      } else {
+        const values={wallet_id:walletId,category_id:categoryId||null,type,amount,note:note||null,transaction_date:date};
+        if(editingTransactionId) checked(await db.from('transactions').update(values).eq('id',editingTransactionId));
+        else checked(await db.from('transactions').insert({...values,workspace_id:state.workspace.id,logged_by_user_id:state.user.id}));
+      }
+      const wasEditing=Boolean(editingTransactionId); editingTransactionId=null; formElement.reset(); $('#transaction-date').value=localDate(); transactionType('expense'); $('#modal-title').textContent='Add transaction'; $('#save-transaction').textContent='Save transaction'; closeOverlay('overlay'); await loadWorkspace(); notice(wasEditing?'Transaction updated.':'Transaction saved to Supabase.');
     } catch(error) { notice(`Could not save transaction: ${error.message}`,true); }
     finally { button.disabled=false; }
   }
-  async function saveCategory() {
-    const name=prompt('Category name'); if (!name?.trim()) return; const rawLimit=prompt('Monthly limit','5000'); if(rawLimit===null)return; const limit=Number(rawLimit); if (!Number.isFinite(limit)||limit<0) return notice('Enter a valid monthly limit.',true);
-    try { checked(await db.from('categories').insert({workspace_id:state.workspace.id,name:name.trim(),icon:'•',monthly_limit:limit})); await loadWorkspace(); goPage('budgets'); notice('Category saved to Supabase.'); } catch(error) { notice(`Could not save category: ${error.message}`,true); }
+  function editTransaction(id) {
+    const item=state.transactions.find(row=>row.id===id); if(!item||item.transfer_id||String(item.note||'').startsWith('[Transfer]')) return;
+    editingTransactionId=item.id; $('#transaction-form').reset(); transactionType(item.type); fillTransactionSelectors();
+    $('#amount').value=item.amount; $('#wallet').value=item.wallet_id; $('#category').value=item.category_id||''; $('#note').value=item.note||''; $('#transaction-date').value=item.transaction_date;
+    $('#modal-title').textContent='Edit transaction'; $('#save-transaction').textContent='Save changes'; showOverlay('overlay'); $('#amount').focus();
   }
-  async function saveLimit(category) {
-    const value=prompt(`Monthly limit for ${category.name}`,category.monthly_limit); if (value===null) return; const limit=Number(value); if (!Number.isFinite(limit)||limit<0) return notice('Enter a valid monthly limit.',true);
-    try { checked(await db.from('categories').update({monthly_limit:limit}).eq('id',category.id)); await loadWorkspace(); notice('Budget limit saved to Supabase.'); } catch(error) { notice(`Could not update limit: ${error.message}`,true); }
+  async function deleteTransaction(id) {
+    const item=state.transactions.find(row=>row.id===id); if(!item)return;
+    if(!confirm(item.transfer_id?'Delete this transfer from both wallets?':'Delete this transaction?')) return;
+    try {
+      const query=db.from('transactions').delete().eq('workspace_id',state.workspace.id);
+      checked(await (item.transfer_id?query.eq('transfer_id',item.transfer_id):query.eq('id',item.id)));
+      await loadWorkspace(); notice(item.transfer_id?'Transfer deleted.':'Transaction deleted.');
+    } catch(error) { notice(`Could not delete transaction: ${error.message}`,true); }
   }
-  async function addWallet() {
-    const name=prompt('Wallet name'); if (!name?.trim()) return; const rawBalance=prompt('Opening balance','0'); if(rawBalance===null)return; const balance=Number(rawBalance); if (!Number.isFinite(balance)||balance<0) return notice('Enter a valid opening balance.',true); const type=(prompt('Type: cash, bank, or ewallet','cash')||'cash').toLowerCase(); if (!['cash','bank','ewallet'].includes(type)) return notice('Wallet type must be cash, bank, or ewallet.',true); const is_private=confirm('Keep this wallet private to you? Choose Cancel for a shared wallet.');
-    try { checked(await db.from('wallets').insert({workspace_id:state.workspace.id,owner_id:state.user.id,name:name.trim(),type,balance,is_private})); await loadWorkspace(); goPage('wallets'); notice('Wallet saved to Supabase.'); } catch(error) { notice(`Could not add wallet: ${error.message}`,true); }
+  async function updateMemberRole(userId, role) {
+    if(state.memberRole!=='admin'||!['admin','contributor','viewer'].includes(role)) return;
+    try { checked(await db.from('workspace_members').update({role}).eq('workspace_id',state.workspace.id).eq('user_id',userId)); await loadWorkspace(); notice('Member role updated.'); }
+    catch(error) { await loadWorkspace(); notice(`Could not update member role: ${error.message}`,true); }
   }
+  async function removeMember(userId) {
+    if(state.memberRole!=='admin'||userId===state.user.id||!confirm('Remove this member from the current workspace?')) return;
+    try { checked(await db.from('workspace_members').delete().eq('workspace_id',state.workspace.id).eq('user_id',userId)); await loadWorkspace(); notice('Member removed from the workspace.'); }
+    catch(error) { notice(`Could not remove member: ${error.message}`,true); }
+  }
+  async function rotateInviteCode() {
+    if(state.memberRole!=='admin'||!state.workspace?.invite_code)return;
+    if(!confirm('Create a new invite code? The current code will stop working.'))return;
+    try { checked(await db.rpc('krst_rotate_invite_code',{wid:state.workspace.id})); await loadWorkspaces(); state.workspace=state.workspaces.find(w=>w.id===state.workspace.id); await loadWorkspace(); notice('Invite code replaced.'); }
+    catch(error) { notice(`Could not replace invite code: ${error.message}`,true); }
+  }
+  async function saveProfile(event) {
+    event.preventDefault(); const form=event.currentTarget, name=String(new FormData(form).get('full_name')||'').trim();
+    if(!name)return notice('Enter a display name.',true);
+    try { checked(await db.from('profiles').update({full_name:name}).eq('id',state.user.id)); state.profile={...state.profile,full_name:name}; setGreeting(); syncPageFromLocation(); notice('Profile name updated.'); }
+    catch(error) { notice(`Could not save profile: ${error.message}`,true); }
+  }
+  async function saveCategory(event) {
+    event.preventDefault(); const form=event.currentTarget, values=new FormData(form), name=String(values.get('name')||'').trim(), limit=Number(values.get('limit')), id=String(values.get('id')||'');
+    if(!name||!Number.isFinite(limit)||limit<0)return notice('Enter a category name and a valid monthly limit.',true);
+    try {
+      if(id) checked(await db.from('categories').update({name,monthly_limit:limit}).eq('id',id));
+      else checked(await db.from('categories').insert({workspace_id:state.workspace.id,name,icon:'•',monthly_limit:limit}));
+      editingCategoryId=null; await loadWorkspace(); goPage('budgets'); notice(id?'Budget updated.':'Category added.');
+    } catch(error) { notice(`Could not save category: ${error.message}`,true); }
+  }
+  async function saveWallet(event) {
+    event.preventDefault(); const form=event.currentTarget, values=new FormData(form), name=String(values.get('name')||'').trim(), balance=Number(values.get('balance')), type=String(values.get('type')||''), is_private=values.get('private')==='on';
+    const id=String(values.get('id')||'');
+    if(!name||(!id&&(!Number.isFinite(balance)||balance<0))||!['cash','bank','ewallet'].includes(type))return notice('Enter valid wallet details.',true);
+    try {
+      if(id) checked(await db.from('wallets').update({name,type,is_private}).eq('id',id));
+      else checked(await db.from('wallets').insert({workspace_id:state.workspace.id,owner_id:state.user.id,name,type,balance,is_private}));
+      editingWalletId=null; form.reset(); await loadWorkspace(); goPage('wallets'); notice(id?'Wallet updated.':'Wallet added.');
+    }
+    catch(error) { notice(`Could not add wallet: ${error.message}`,true); }
+  }
+  function editWallet(id) { const wallet=state.wallets.find(w=>w.id===id);if(!wallet||wallet.owner_id!==state.user.id)return;editingWalletId=id;document.querySelectorAll('.wallet-scope').forEach(b=>b.classList.toggle('active',b.dataset.scope==='all'));renderPage('wallets'); }
+  async function archiveWallet(id) {
+    const wallet=state.wallets.find(w=>w.id===id);if(!wallet||wallet.owner_id!==state.user.id)return;
+    const restoring=Boolean(wallet.archived_at);
+    if(!restoring&&Number(wallet.balance)!==0)return notice('Move or spend this wallet’s remaining balance before archiving it.',true);
+    if(!confirm(restoring?'Restore this wallet?':'Archive this empty wallet? Its history will remain available.'))return;
+    try { checked(await db.from('wallets').update({archived_at:restoring?null:new Date().toISOString()}).eq('id',id)); editingWalletId=null; await loadWorkspace(); goPage('wallets'); notice(restoring?'Wallet restored.':'Wallet archived.'); }
+    catch(error) { notice(`Could not update wallet: ${error.message}`,true); }
+  }
+  function editLimit(id) { if(state.memberRole==='viewer')return; editingCategoryId=id; renderPage('budgets'); }
   async function createWorkspace(event) {
     event.preventDefault(); const form=event.currentTarget, name=new FormData(form).get('name').trim(); if (!name) return;
     try { const id=await ensureWorkspace(name,'shared'); await seedWorkspace(id); form.reset(); await loadWorkspaces(); state.workspace=state.workspaces.find(w=>w.id===id); sessionStorage.setItem(`krst-active-${state.user.id}`,id); await loadWorkspace(); closeOverlay('workspace-overlay'); notice('Shared workspace created in Supabase.'); } catch(error) { notice(`Could not create workspace: ${error.message}`,true); }
@@ -183,25 +309,27 @@
   function renderWorkspacePicker() { $('#workspace-list').innerHTML=state.workspaces.map(w=>`<button class="manager-row workspace-choice ${w.id===state.workspace?.id?'current':''}" data-workspace-id="${esc(w.id)}"><b>${esc(w.name)}</b><span>${w.type==='shared'?'Shared':'Personal'}${w.invite_code?` · ${esc(w.invite_code)}`:''}</span></button>`).join(''); }
   async function signOut() { if (db) await db.auth.signOut(); }
   document.addEventListener('click', async event => {
-    if (event.target.classList.contains('overlay')) { event.target.hidden=true; return; }
+    if (event.target.classList.contains('overlay')) { closeOverlay(event.target.id); return; }
     const nav=event.target.closest('.sidebar nav a,.mobile-nav a'); if (nav) { event.preventDefault(); goPage(nav.hash.slice(1)); return; }
     if (event.target.closest('#see-all')) { event.preventDefault(); goPage('budgets'); return; }
-    if (event.target.closest('#open-modal')) { transactionType('expense'); $('#transaction-date').value=localDate(); fillTransactionSelectors(); showOverlay('overlay'); $('#amount').focus(); return; }
+    if (event.target.closest('#open-modal')) { if(!state.wallets.some(w=>!w.archived_at)){notice('Add an active wallet before recording a transaction.',true);goPage('wallets');return;} if(!state.categories.length){notice('Add a category before recording a transaction.',true);goPage('budgets');return;} editingTransactionId=null; $('#transaction-form').reset(); $('#modal-title').textContent='Add transaction'; $('#save-transaction').textContent='Save transaction'; transactionType('expense'); $('#transaction-date').value=localDate(); fillTransactionSelectors(); showOverlay('overlay'); $('#amount').focus(); return; }
     if (event.target.closest('#workspace-switcher')) { renderWorkspacePicker(); showOverlay('workspace-overlay'); return; }
-    if (event.target.closest('#balance-menu')) { $('#quick-wallet-list').innerHTML=walletRows('all'); showOverlay('balance-overlay'); return; }
-    if (event.target.closest('#quick-transfer')) { closeOverlay('balance-overlay'); transactionType('transfer'); $('#transaction-date').value=localDate(); fillTransactionSelectors(); showOverlay('overlay'); return; }
+    if (event.target.closest('#balance-menu')) { $('#quick-wallet-list').innerHTML=walletRows('all',false); showOverlay('balance-overlay'); return; }
+    if (event.target.closest('#quick-transfer')) { if(state.wallets.filter(w=>!w.archived_at).length<2){closeOverlay('balance-overlay');notice('Add a second active wallet before recording a transfer.',true);goPage('wallets');return;} editingTransactionId=null; $('#transaction-form').reset(); $('#modal-title').textContent='Add transaction'; $('#save-transaction').textContent='Save transaction'; closeOverlay('balance-overlay'); transactionType('transfer'); $('#transaction-date').value=localDate(); fillTransactionSelectors(); showOverlay('overlay'); return; }
     if (event.target.closest('#close-modal')) { closeOverlay('overlay'); return; }
     const closer=event.target.closest('[data-close]'); if (closer) { closeOverlay(closer.dataset.close); return; }
     const type=event.target.closest('#transaction-types button'); if (type) { transactionType(type.dataset.type); return; }
-    const choice=event.target.closest('[data-workspace-id]'); if (choice) { try { state.workspace=state.workspaces.find(w=>w.id===choice.dataset.workspaceId); sessionStorage.setItem(`krst-active-${state.user.id}`,state.workspace.id); await loadWorkspace(); closeOverlay('workspace-overlay'); } catch(error) { notice(`Could not load workspace: ${error.message}`,true); } return; }
+    const choice=event.target.closest('[data-workspace-id]'); if (choice) { try { editingWalletId=null; editingCategoryId=null; state.workspace=state.workspaces.find(w=>w.id===choice.dataset.workspaceId); sessionStorage.setItem(`krst-active-${state.user.id}`,state.workspace.id); await loadWorkspace(); closeOverlay('workspace-overlay'); } catch(error) { notice(`Could not load workspace: ${error.message}`,true); } return; }
     const scope=event.target.closest('.wallet-scope'); if (scope) { document.querySelectorAll('.wallet-scope').forEach(b=>b.classList.toggle('active',b===scope)); $('.wallet-manager').innerHTML=walletRows(scope.dataset.scope); return; }
-    const action=event.target.closest('[data-action]')?.dataset.action; if (action==='add-category') return saveCategory(); if (action==='add-wallet') return addWallet();
+    const actionTarget=event.target.closest('[data-action]'), action=actionTarget?.dataset.action; if(action==='edit-limit') return editLimit(actionTarget.dataset.id); if(action==='cancel-category-edit'){editingCategoryId=null;renderPage('budgets');return;} if(action==='edit-wallet') return editWallet(actionTarget.dataset.id); if(action==='archive-wallet') return archiveWallet(actionTarget.dataset.id); if(action==='cancel-wallet-edit'){editingWalletId=null;renderPage('wallets');return;} if(action==='edit-transaction') return editTransaction(actionTarget.dataset.id); if(action==='delete-transaction') return deleteTransaction(actionTarget.dataset.id); if(action==='remove-member') return removeMember(actionTarget.dataset.userId); if(action==='rotate-invite') return rotateInviteCode();
+    if(action==='load-more-transactions') return loadMoreTransactions(); if(action==='export-transactions') return exportTransactions(); if(action==='reload-app') return location.reload();
     if (action==='copy-code' && state.workspace?.invite_code) { try { await navigator.clipboard.writeText(state.workspace.invite_code); notice('Invite code copied.'); } catch { prompt('Copy this invite code',state.workspace.invite_code); } return; }
     if (event.target.closest('#tutorial-close,#tutorial-skip')) $('#tutorial').hidden=true;
   });
-  document.addEventListener('click', event => { const row=event.target.closest('.budget-row'); if (row && location.hash==='#budgets') { const index=[...row.parentElement.querySelectorAll('.budget-row')].indexOf(row); const category=state.categories[index]; if(category)saveLimit(category); } });
-  document.addEventListener('submit', event => { if (event.target.id==='transaction-form') saveTransaction(event); if (event.target.id==='create-workspace-form') createWorkspace(event); if (event.target.id==='join-workspace-form') joinWorkspace(event); });
-  document.addEventListener('keydown', event => { if (event.key==='Escape') document.querySelectorAll('.overlay').forEach(el=>el.hidden=true); });
+  document.addEventListener('submit', event => { if (event.target.id==='transaction-form') saveTransaction(event); if (event.target.id==='category-form') saveCategory(event); if (event.target.id==='wallet-form') saveWallet(event); if (event.target.id==='profile-form') saveProfile(event); if (event.target.id==='create-workspace-form') createWorkspace(event); if (event.target.id==='join-workspace-form') joinWorkspace(event); });
+  document.addEventListener('input', event => { if(event.target.id==='transaction-search') $('#transaction-list').innerHTML=transactionRows(filteredTransactions()); });
+  document.addEventListener('change', event => { if(['transaction-filter','transaction-from','transaction-to'].includes(event.target.id)) $('#transaction-list').innerHTML=transactionRows(filteredTransactions()); if(event.target.matches('.member-role-select')) updateMemberRole(event.target.dataset.userId,event.target.value); });
+  document.addEventListener('keydown', event => { if (event.key==='Escape') document.querySelectorAll('.overlay:not([hidden])').forEach(el=>closeOverlay(el.id)); });
   window.addEventListener('popstate', syncPageFromLocation);
   window.addEventListener('hashchange', syncPageFromLocation);
   $('#auth-toggle').addEventListener('click', event => window.krstToggleAuth(event));
