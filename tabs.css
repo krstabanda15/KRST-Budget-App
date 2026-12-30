@@ -69,3 +69,4 @@ header{margin-bottom:30px}.eyebrow{color:#7f8b7f;font-size:10px;letter-spacing:1
 :focus-visible{outline:3px solid #3d754b!important;outline-offset:3px!important}
 .notice-retry:focus-visible{outline-color:currentColor!important}
 @media(forced-colors:active){.track>div{forced-color-adjust:none;background:Highlight!important}.mobile-nav,.sidebar,.modal,.goal-card{forced-color-adjust:auto}}
+.danger-zone{border-color:#e7c9c2;background:#fffdfc}.danger-zone h3{color:#9d443b}.danger-button{border:1px solid #b94f45;background:#b94f45;color:#fff;font-weight:700;border-radius:10px;padding:11px 14px}.danger-button:hover{background:#963e36}.settings-form code{padding:2px 5px;border-radius:5px;background:#f0f2ed;color:#435645;font-size:.92em}.form-control select{width:100%;min-width:0;border:1px solid #e7eae3;border-radius:10px;padding:11px;color:#405044;background:#fff}

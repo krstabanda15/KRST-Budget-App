@@ -11,14 +11,25 @@
   let editingCategoryId = null;
   let editingWalletId = null;
   let pendingTransactionIds = null;
-  const localDate = (date = new Date()) => { const year=date.getFullYear(), month=String(date.getMonth()+1).padStart(2,'0'), day=String(date.getDate()).padStart(2,'0'); return `${year}-${month}-${day}`; };
+  const localDate = (date = new Date()) => {
+    const parts=new Intl.DateTimeFormat('en-CA',{timeZone:state.profile?.time_zone||'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(date);
+    const part=type=>parts.find(item=>item.type===type)?.value;
+    return `${part('year')}-${part('month')}-${part('day')}`;
+  };
   state.selectedMonth=localDate().slice(0,7);
-  function monthBounds(month) { const [year,monthNumber]=month.split('-').map(Number); return { start:`${month}-01`, end:localDate(new Date(year,monthNumber,0)) }; }
-  const money = value => `₱${Number(value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  function monthBounds(month) { const [year,monthNumber]=month.split('-').map(Number); return { start:`${month}-01`, end:`${month}-${String(new Date(Date.UTC(year,monthNumber,0)).getUTCDate()).padStart(2,'0')}` }; }
+  const currencyLocales={PHP:'en-PH',USD:'en-US',SGD:'en-SG',AUD:'en-AU',EUR:'en-IE',GBP:'en-GB',JPY:'ja-JP',MYR:'en-MY',IDR:'id-ID',INR:'en-IN',CAD:'en-CA',CNY:'zh-CN',NZD:'en-NZ'};
+  const money = value => new Intl.NumberFormat(currencyLocales[state.workspace?.currency_code]||'en-PH',{style:'currency',currency:state.workspace?.currency_code||'PHP',minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(value||0));
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   let noticeTimer;
   function notice(message, error = false, retry = null) { const el=$('#app-notice'); el.replaceChildren(); const text=document.createElement('span'); text.textContent=message; el.append(text); if(retry){const button=document.createElement('button');button.type='button';button.className='notice-retry';button.textContent='Retry';button.addEventListener('click',()=>Promise.resolve().then(retry).catch(e=>notice(`Retry failed: ${e.message}`,true,retry)));el.append(button);} el.setAttribute('role',error?'alert':'status'); el.classList.toggle('notice-error',error); el.hidden=false; clearTimeout(noticeTimer); noticeTimer=setTimeout(()=>{el.hidden=true;},retry?20000:5000); }
   function setSignedIn(yes) { $('#auth-screen').hidden = yes; $('.sidebar').hidden = !yes; $('#app-main').hidden = !yes; $('.mobile-nav').hidden = !yes; $('.add-button').hidden = !yes; }
+  function installHelpNavigation() {
+    const side=$('.sidebar nav'), mobile=$('#sign-out-mobile');
+    if(side&&!side.querySelector('[href="#help"]'))side.insertAdjacentHTML('beforeend','<a href="#help">? <span>Help</span></a>');
+    if(mobile&&!document.querySelector('.mobile-nav [href="#help"]'))mobile.insertAdjacentHTML('beforebegin','<a href="#help"><b>?</b>Help</a>');
+  }
+  installHelpNavigation();
   const tourSteps = [
     { mark:'1', title:'Start with a wallet', copy:'Add the accounts and cash you use. Wallets keep balances and activity in one place.' },
     { mark:'2', title:'Set a monthly budget', copy:'Choose a category and spending limit. The Budgets page tracks your spending for the month.' },
@@ -34,7 +45,7 @@
   }
   function openTour() { tourStep=0; renderTour(); $('#tutorial').hidden=false; $('#tutorial-next').focus(); }
   function currentName() { return state.profile?.full_name || state.user?.user_metadata?.full_name || 'Kim Reuben Tabanda'; }
-  function greetingText() { const hour=new Date().getHours(), greeting=hour<12?'Good morning':hour<18?'Good afternoon':'Good evening'; return `${greeting}, ${currentName()}`; }
+  function greetingText() { const zone=state.profile?.time_zone||'Asia/Manila', hour=Number(new Intl.DateTimeFormat('en-GB',{hour:'2-digit',hourCycle:'h23',timeZone:zone}).format(new Date())), greeting=hour<12?'Good morning':hour<18?'Good afternoon':'Good evening'; return `${greeting}, ${currentName()}`; }
   function setGreeting() { $('#greeting').textContent=greetingText(); $('.account strong').textContent = currentName(); $('.account small').textContent = state.user?.email || ''; $('.avatar').textContent = currentName().slice(0,1).toUpperCase(); }
   function makeOption(item, selected = '') { return new Option(item.name, item.id, false, item.id === selected); }
   function checked(result) { if (result.error) throw result.error; return result.data; }
@@ -71,25 +82,26 @@
   async function initializeUser(session) {
     state.user = session.user;
     try {
-      const profileResult = await db.from('profiles').select('full_name').eq('id', state.user.id).maybeSingle();
+      const profileResult = await db.from('profiles').select('full_name,time_zone').eq('id', state.user.id).maybeSingle();
       if (profileResult.error) throw profileResult.error;
       state.profile = profileResult.data;
       if (!state.profile) {
         const fullName = state.user.user_metadata?.full_name || 'Kim Reuben Tabanda';
         checked(await db.from('profiles').upsert({ id:state.user.id, full_name:fullName }));
-        state.profile = { full_name:fullName };
+        state.profile = { full_name:fullName, time_zone:'Asia/Manila' };
       }
-      let memberRows = checked(await db.from('workspace_members').select('workspace_id,workspaces(id,name,type,invite_code,created_by)').eq('user_id', state.user.id)) || [];
+      state.selectedMonth=localDate().slice(0,7);
+      let memberRows = checked(await db.from('workspace_members').select('workspace_id,workspaces(id,name,type,invite_code,created_by,currency_code)').eq('user_id', state.user.id)) || [];
       let workspaces = memberRows.map(row => Array.isArray(row.workspaces) ? row.workspaces[0] : row.workspaces).filter(Boolean);
       let newPersonalWorkspaceId = null;
       if (!workspaces.some(w => w.type === 'individual')) newPersonalWorkspaceId = await ensureWorkspace('Personal Budget', 'individual');
-      memberRows = checked(await db.from('workspace_members').select('workspace_id,workspaces(id,name,type,invite_code,created_by)').eq('user_id', state.user.id)) || [];
+      memberRows = checked(await db.from('workspace_members').select('workspace_id,workspaces(id,name,type,invite_code,created_by,currency_code)').eq('user_id', state.user.id)) || [];
       state.workspaces = memberRows.map(row => Array.isArray(row.workspaces) ? row.workspaces[0] : row.workspaces).filter(Boolean);
       if (!state.workspaces.length) throw new Error('No workspaces were returned. Check the workspace policies and RPC permissions in Supabase.');
       if (newPersonalWorkspaceId) await seedWorkspace(newPersonalWorkspaceId);
       const saved = sessionStorage.getItem(`krst-active-${state.user.id}`);
       state.workspace = state.workspaces.find(w => w.id === saved) || state.workspaces.find(w => w.type === 'individual') || state.workspaces[0];
-      setSignedIn(true); setGreeting(); $('#today-label').textContent = new Date().toLocaleDateString('en-PH',{ weekday:'long', month:'long', day:'numeric' }).toUpperCase(); $('#month-select').value=state.selectedMonth; syncPageFromLocation();
+      setSignedIn(true); setGreeting(); $('#today-label').textContent = new Date().toLocaleDateString('en-PH',{ weekday:'long', month:'long', day:'numeric', timeZone:state.profile.time_zone||'Asia/Manila' }).toUpperCase(); $('#month-select').value=state.selectedMonth; syncPageFromLocation();
       await loadWorkspace();
       if (!localStorage.getItem(`krst-tour-complete:${state.user.id}`)) openTour();
     } catch (error) {
@@ -100,6 +112,7 @@
     if (!state.workspace) return;
     state.workspaceLoading=true; $('#load-status').hidden=false; $('#app-main').setAttribute('aria-busy','true'); $('#load-status-text').textContent=`Loading ${state.workspace.name}…`;
     $('#workspace-name').textContent = state.workspace.name; $('#workspace-type').textContent = state.workspace.type === 'shared' ? 'Shared budget' : 'Personal budget';
+    const currency=state.workspace.currency_code||'PHP'; const currencySymbol=new Intl.NumberFormat(currencyLocales[currency]||'en-PH',{style:'currency',currency,maximumFractionDigits:0}).formatToParts(0).find(part=>part.type==='currency')?.value||currency; const amountWrap=$('.amount-wrap'); if(amountWrap?.firstChild)amountWrap.firstChild.textContent=`${currencySymbol} `;
     const id = state.workspace.id;
     try {
     const [wallets, categories, transactions, members, goals, recurring] = await Promise.all([
@@ -152,7 +165,8 @@
       const title=isTransfer?(String(t.note||'').replace(/^\[Transfer\]\s*/, '')||`${wallet?.name||'Wallet'}${destination?` → ${destination.name}`:''}`):(t.note || cat?.name || t.type);
       const sign=isTransfer?'':t.type==='income'?'+':'−', amountClass=t.type==='income'?'income':'expense';
       const controls=state.memberRole==='viewer'?'':`<div class="tx-actions">${isTransfer?'':`<button type="button" class="tx-action" data-action="edit-transaction" data-id="${esc(t.id)}">Edit</button>`}<button type="button" class="tx-action danger" data-action="delete-transaction" data-id="${esc(t.id)}">Delete</button></div>`;
-      rows.push(`<div class="transaction" data-transaction-id="${esc(t.id)}"><span class="tx-icon">${isTransfer?'↔️':t.type==='income'?'💼':'🧾'}</span><div class="tx-info"><b>${esc(title)}</b><small>${isTransfer?'Transfer':esc(cat?.name || t.type)} · ${esc(wallet?.name || 'Wallet')} · ${t.logged_by_user_id===state.user.id?'You':'Household'} · ${esc(t.transaction_date)}</small></div><strong class="${amountClass}">${sign}${money(t.amount)}</strong>${controls}</div>`);
+      const loggedBy=t.logged_by_user_id===state.user.id?'You':t.logged_by_user_id?'Household':'Former member';
+      rows.push(`<div class="transaction" data-transaction-id="${esc(t.id)}"><span class="tx-icon">${isTransfer?'↔️':t.type==='income'?'💼':'🧾'}</span><div class="tx-info"><b>${esc(title)}</b><small>${isTransfer?'Transfer':esc(cat?.name || t.type)} · ${esc(wallet?.name || 'Wallet')} · ${loggedBy} · ${esc(t.transaction_date)}</small></div><strong class="${amountClass}">${sign}${money(t.amount)}</strong>${controls}</div>`);
     }
     return rows.join('');
   }
@@ -186,7 +200,7 @@
     try {
       while(state.transactionHasMore) if(!await loadMoreTransactions()) return;
       const quote=value=>{let text=String(value??'');if(/^[\s]*[=+\-@]/.test(text))text=`'${text}`;return `"${text.replace(/"/g,'""')}"`;};
-      const lines=[['Date','Type','Amount','Wallet','Category','Note','Logged by'],...state.transactions.map(t=>[t.transaction_date,t.transfer_id?'transfer':t.type,t.amount,state.wallets.find(w=>w.id===t.wallet_id)?.name||'',state.categories.find(c=>c.id===t.category_id)?.name||'',t.note||'',t.logged_by_user_id===state.user.id?'You':'Household'])];
+      const lines=[['Date','Type','Amount','Wallet','Category','Note','Logged by'],...state.transactions.map(t=>[t.transaction_date,t.transfer_id?'transfer':t.type,t.amount,state.wallets.find(w=>w.id===t.wallet_id)?.name||'',state.categories.find(c=>c.id===t.category_id)?.name||'',t.note||'',t.logged_by_user_id===state.user.id?'You':t.logged_by_user_id?'Household':'Former member'])];
       const blob=new Blob([lines.map(row=>row.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}), link=document.createElement('a'); link.href=URL.createObjectURL(blob); link.download=`krst-transactions-${localDate()}.csv`; link.click(); setTimeout(()=>URL.revokeObjectURL(link.href),1000);
     } catch(error) { notice(`Could not export transactions: ${error.message}`,true,()=>exportTransactions()); }
     finally {const current=document.querySelector('[data-action="export-transactions"]');if(current){current.disabled=false;current.textContent='Export CSV';current.removeAttribute('aria-busy');}}
@@ -194,7 +208,7 @@
   function render() {
     const activeWallets=state.wallets.filter(w=>!w.archived_at), total=activeWallets.reduce((sum,w)=>sum+Number(w.balance),0), spent=state.spent.reduce((sum,t)=>sum+Number(t.amount),0), limits=state.categories.reduce((sum,c)=>sum+Number(c.monthly_limit),0);
     $('#total').textContent=money(total); $('#wallet-count').textContent=`${activeWallets.length} ${activeWallets.length===1?'wallet':'wallets'}`;
-    const monthLabel=new Date(`${state.selectedMonth}-01T12:00:00`).toLocaleDateString('en-PH',{month:'long',year:'numeric'}); $('#monthly-spend').innerHTML=`${money(spent)} <span>${limits?`of ${money(limits)}`:`spent in ${monthLabel}`}</span>`; $('#spend-progress').style.width=`${limits?Math.min(100,spent/limits*100):0}%`; $('#month-select').value=state.selectedMonth;
+    const monthLabel=new Date(`${state.selectedMonth}-01T12:00:00Z`).toLocaleDateString('en-PH',{month:'long',year:'numeric',timeZone:'UTC'}); $('#monthly-spend').innerHTML=`${money(spent)} <span>${limits?`of ${money(limits)}`:`spent in ${monthLabel}`}</span>`; $('#spend-progress').style.width=`${limits?Math.min(100,spent/limits*100):0}%`; $('#month-select').value=state.selectedMonth;
     $('#budget-preview').innerHTML=budgetRows(state.categories.slice(0,3)); $('#transactions').innerHTML=transactionRows(state.transactions.slice(0,8));
     fillTransactionSelectors();
     if (!$('#secondary-view').hidden) renderPage(location.hash.slice(1) || 'home');
@@ -205,7 +219,7 @@
     $('#category').replaceChildren(...state.categories.map(c=>makeOption(c,cat)));
   }
   function goPage(name) {
-    const allowedPages = new Set(['home', 'transactions', 'budgets', 'wallets', 'settings']);
+    const allowedPages = new Set(['home', 'transactions', 'budgets', 'wallets', 'settings', 'help']);
     if (!allowedPages.has(name)) name = 'home';
     const home=name==='home'; $('#home-overview').hidden=!home; $('#home-activity').hidden=!home; $('#secondary-view').hidden=home; $('.add-button').hidden=state.memberRole==='viewer';
     document.querySelectorAll('.sidebar nav a,.mobile-nav a').forEach(a=>{ const active=a.getAttribute('href')===`#${name}`; a.classList.toggle(a.closest('.mobile-nav')?'selected':'active',active); if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current'); });
@@ -215,7 +229,7 @@
   }
   function syncPageFromLocation() {
     const requested = location.hash.slice(1).toLowerCase();
-    const page = ['home','transactions','budgets','wallets','settings'].includes(requested) ? requested : 'home';
+    const page = ['home','transactions','budgets','wallets','settings','help'].includes(requested) ? requested : 'home';
     const home=page==='home'; $('#home-overview').hidden=!home; $('#home-activity').hidden=!home; $('#secondary-view').hidden=home;
     document.querySelectorAll('.sidebar nav a,.mobile-nav a').forEach(a=>{ const active=a.getAttribute('href')===`#${page}`; a.classList.toggle(a.closest('.mobile-nav')?'selected':'active',active); if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current'); });
     $('#greeting').textContent=home?greetingText():page[0].toUpperCase()+page.slice(1);
@@ -235,6 +249,13 @@
       const invite=state.workspace?.invite_code || 'Personal workspace';
       view.innerHTML=`<div class="page-heading"><div><h2>Settings</h2><p>Profile and household access</p></div></div><section class="settings-form"><h3>Profile</h3><p>${esc(state.user?.email||'')}</p><form id="profile-form" class="inline-form"><label class="form-control">Display name<input name="full_name" maxlength="80" value="${esc(currentName())}" required></label><button class="save" type="submit">Save name</button></form></section><section class="settings-form"><h3>Current workspace invite code</h3><div class="invite-line"><strong>${esc(invite)}</strong><span><button class="small-save" data-action="copy-code" ${state.workspace?.invite_code?'':'disabled'}>Copy Code</button>${state.memberRole==='admin'&&state.workspace?.invite_code?'<button class="small-save" data-action="rotate-invite">New Code</button>':''}</span></div><p>${state.workspace?.invite_code?'Share this code with household members. A new code invalidates the old one.':'Invite codes are available for shared workspaces.'}</p></section><section class="settings-form"><h3>Household members</h3><div class="member-list">${state.members.map(m=>{const manageable=state.memberRole==='admin'&&m.user_id!==state.user.id;return `<div class="member-row"><span>${esc(m.profiles?.full_name|| (m.user_id===state.user.id?currentName():'KRST member'))}</span>${manageable?`<select class="member-role-select" data-user-id="${esc(m.user_id)}" aria-label="Role for ${esc(m.profiles?.full_name||'member')}"><option value="admin" ${m.role==='admin'?'selected':''}>Admin</option><option value="contributor" ${m.role==='contributor'?'selected':''}>Contributor</option><option value="viewer" ${m.role==='viewer'?'selected':''}>Viewer</option></select><button class="tx-action danger" data-action="remove-member" data-user-id="${esc(m.user_id)}">Remove</button>`:`<b>${esc(m.role[0].toUpperCase()+m.role.slice(1))}${m.user_id===state.user.id?' · You':''}</b>`}</div>`;}).join('')}</div></section>`;
       view.insertAdjacentHTML('afterbegin','<section class="settings-form"><h3>Quick tour</h3><p>Review the basics for wallets, budgets, and transactions.</p><button class="small-save" type="button" data-action="show-tour">Show quick tour</button></section>');
+      const timezoneOptions=['Asia/Manila','Asia/Singapore','Asia/Kuala_Lumpur','Asia/Jakarta','Asia/Tokyo','Asia/Seoul','Asia/Kolkata','Asia/Dubai','Europe/London','Europe/Paris','Europe/Berlin','America/New_York','America/Toronto','America/Chicago','America/Los_Angeles','Australia/Sydney','Pacific/Auckland','UTC'];
+      const profileForm=$('#profile-form');
+      profileForm.insertAdjacentHTML('beforeend',`<label class="form-control">Time zone<select name="time_zone">${timezoneOptions.map(zone=>`<option value="${zone}" ${zone===(state.profile?.time_zone||'Asia/Manila')?'selected':''}>${zone.replaceAll('_',' ')}</option>`).join('')}</select></label>`);
+      view.insertAdjacentHTML('afterbegin',`<section class="settings-form"><h3>Workspace currency</h3><p>Shared by everyone in this workspace. Changing the currency updates the symbol and number format; it does not convert existing amounts.</p><form id="workspace-preferences-form" class="inline-form"><label class="form-control">Currency<select name="currency_code" ${state.memberRole==='admin'?'':'disabled'}>${[['PHP','Philippine peso'],['USD','US dollar'],['SGD','Singapore dollar'],['AUD','Australian dollar'],['EUR','Euro'],['GBP','British pound'],['JPY','Japanese yen'],['MYR','Malaysian ringgit'],['IDR','Indonesian rupiah'],['INR','Indian rupee'],['CAD','Canadian dollar'],['CNY','Chinese yuan'],['NZD','New Zealand dollar']].map(([code,label])=>`<option value="${code}" ${code===(state.workspace?.currency_code||'PHP')?'selected':''}>${code} · ${label}</option>`).join('')}</select></label>${state.memberRole==='admin'?'<button class="save" type="submit">Save currency</button>':'<p>Ask a workspace admin to change the currency.</p>'}</form></section>`);
+      view.insertAdjacentHTML('afterbegin',`<section class="settings-form"><h3>Email address</h3><p>Changing your email may require confirming the new address.</p><form id="email-form" class="inline-form"><label class="form-control">New email<input name="email" type="email" autocomplete="email" value="${esc(state.user?.email||'')}" required></label><label class="form-control">Current password<input name="current_password" type="password" autocomplete="current-password" required></label><button class="save" type="submit">Update email</button></form><h3>Password</h3><form id="password-form" class="inline-form"><label class="form-control">Current password<input name="current_password" type="password" autocomplete="current-password" required></label><label class="form-control">New password<input name="new_password" type="password" autocomplete="new-password" minlength="8" required></label><label class="form-control">Confirm new password<input name="confirm_password" type="password" autocomplete="new-password" minlength="8" required></label><button class="save" type="submit">Update password</button></form></section><section class="settings-form danger-zone"><h3>Delete account</h3><p>This permanently deletes your personal workspace. Shared household records stay with the remaining members; your transaction attribution is removed.</p><form id="delete-account-form" class="inline-form"><label class="form-control">Type DELETE to confirm<input name="confirmation" autocomplete="off" required></label><label class="form-control">Current password<input name="current_password" type="password" autocomplete="current-password" required></label><button class="danger-button" type="submit">Delete account</button></form></section>`);
+    } else if (name==='help') {
+      view.innerHTML=`<div class="page-heading"><div><h2>Help</h2><p>Setup notes and answers for common tasks.</p></div></div><section class="settings-form"><h3>Supabase setup</h3><p>Apply the latest <code>supabase/schema.sql</code> in your project’s SQL Editor. The app needs the matching project URL and publishable key in its config. Password recovery also needs your local and deployed app URLs in Authentication → URL Configuration → Redirect URLs. Account deletion needs the <code>delete-account</code> Edge Function deployed.</p></section><section class="settings-form"><h3>Export transactions</h3><p>Open Transactions and choose Export CSV. The file includes the transactions currently loaded in the list. Load more first if you need older rows.</p></section><section class="settings-form"><h3>Workspaces</h3><p>Choose the workspace button near the top to switch, create a shared budget, or join with an invite code. A workspace admin manages membership and currency.</p></section><section class="settings-form"><h3>Password and account recovery</h3><p>Use Settings to change your email or password. If you cannot sign in, choose Forgot password on the sign-in screen and follow the email link. Account deletion is permanent and requires the current password.</p></section><section class="settings-form"><h3>Currency and time zone</h3><p>Currency belongs to the workspace and applies to every member. Changing it changes number formatting only; no amount conversion happens. Time zone is a personal setting that affects the app’s current date and recurring reminder due dates.</p></section>`;
     } else { view.innerHTML='<p class="empty-state">This page is unavailable.</p>'; }
   }
   function walletRows(scope, showActions = true) {
@@ -298,10 +319,45 @@
     catch(error) { notice(`Could not replace invite code: ${error.message}`,true,()=>loadWorkspace()); }
   }
   async function saveProfile(event) {
-    event.preventDefault(); const form=event.currentTarget, name=String(new FormData(form).get('full_name')||'').trim();
+    event.preventDefault(); const form=event.currentTarget, values=new FormData(form), name=String(values.get('full_name')||'').trim(),timeZone=String(values.get('time_zone')||'Asia/Manila');
     if(!name)return notice('Enter a display name.',true);
-    try { checked(await db.from('profiles').update({full_name:name}).eq('id',state.user.id)); state.profile={...state.profile,full_name:name}; setGreeting(); syncPageFromLocation(); notice('Profile name updated.'); }
+    try { checked(await db.from('profiles').update({full_name:name,time_zone:timeZone}).eq('id',state.user.id)); state.profile={...state.profile,full_name:name,time_zone:timeZone}; state.selectedMonth=localDate().slice(0,7); $('#today-label').textContent=new Date().toLocaleDateString('en-PH',{weekday:'long',month:'long',day:'numeric',timeZone}).toUpperCase();setGreeting(); await loadWorkspace();syncPageFromLocation();notice('Profile and time zone updated.'); }
     catch(error) { notice(`Could not save profile: ${error.message}`,true,()=>form.requestSubmit()); }
+  }
+  async function verifyCurrentPassword(password) {
+    const verifier=window.supabase.createClient(window.KRST_SUPABASE_URL,window.KRST_SUPABASE_PUBLISHABLE_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
+    const {error}=await verifier.auth.signInWithPassword({email:state.user.email,password});
+    if(error)throw new Error('Current password is incorrect.');
+  }
+  async function saveEmail(event) {
+    event.preventDefault();const form=event.currentTarget,values=new FormData(form),email=String(values.get('email')||'').trim(),password=String(values.get('current_password')||'');
+    if(!email||!password)return notice('Enter your new email and current password.',true);
+    try{await verifyCurrentPassword(password);checked(await db.auth.updateUser({email}));form.reset();notice('Email change requested. Check your inbox to confirm the new address.');goPage('settings');}
+    catch(error){notice(`Could not update email: ${error.message}`,true,()=>form.requestSubmit());}
+  }
+  async function savePassword(event) {
+    event.preventDefault();const form=event.currentTarget,values=new FormData(form),current=String(values.get('current_password')||''),next=String(values.get('new_password')||''),confirmPassword=String(values.get('confirm_password')||'');
+    if(next.length<8)return notice('Use a new password with at least 8 characters.',true);
+    if(next!==confirmPassword)return notice('The new password fields do not match.',true);
+    try{await verifyCurrentPassword(current);checked(await db.auth.updateUser({password:next}));form.reset();notice('Password updated.');goPage('settings');}
+    catch(error){notice(`Could not update password: ${error.message}`,true,()=>form.requestSubmit());}
+  }
+  async function saveWorkspacePreferences(event) {
+    event.preventDefault();const form=event.currentTarget;if(state.memberRole!=='admin')return notice('Only a workspace admin can change its currency.',true);
+    const currency=String(new FormData(form).get('currency_code')||'PHP');
+    if(!currencyLocales[currency])return notice('Choose a supported currency.',true);
+    try{checked(await db.from('workspaces').update({currency_code:currency}).eq('id',state.workspace.id));state.workspace.currency_code=currency;await loadWorkspace();goPage('settings');notice('Workspace currency updated. Amounts were not converted.');}
+    catch(error){notice(`Could not update workspace currency: ${error.message}`,true,()=>form.requestSubmit());}
+  }
+  async function deleteAccount(event) {
+    event.preventDefault();const form=event.currentTarget,values=new FormData(form),confirmation=String(values.get('confirmation')||''),password=String(values.get('current_password')||'');
+    if(confirmation!=='DELETE')return notice('Type DELETE exactly to confirm account removal.',true);
+    try{
+      await verifyCurrentPassword(password);
+      const {error}=await db.functions.invoke('delete-account',{body:{confirmation}});
+      if(error)throw error;
+      await db.auth.signOut({scope:'local'});state.user=null;setSignedIn(false);notice('Account deleted.');
+    }catch(error){notice(`Could not delete account: ${error.message||'Check that the delete-account Edge Function is deployed.'}`,true);}
   }
   async function saveCategory(event) {
     event.preventDefault(); const form=event.currentTarget, values=new FormData(form), name=String(values.get('name')||'').trim(), limit=Number(values.get('limit')), id=String(values.get('id')||'');
@@ -379,7 +435,7 @@
     event.preventDefault(); const form=event.currentTarget, name=new FormData(form).get('name').trim(); if (!name) return;
     try { const id=await ensureWorkspace(name,'shared'); await seedWorkspace(id); form.reset(); await loadWorkspaces(); state.workspace=state.workspaces.find(w=>w.id===id); sessionStorage.setItem(`krst-active-${state.user.id}`,id); await loadWorkspace(); closeOverlay('workspace-overlay'); notice('Shared workspace created in Supabase.'); } catch(error) { notice(`Could not create workspace: ${error.message}`,true,()=>loadWorkspaces()); }
   }
-  async function loadWorkspaces() { const rows=checked(await db.from('workspace_members').select('workspace_id,workspaces(id,name,type,invite_code,created_by)').eq('user_id',state.user.id))||[]; state.workspaces=rows.map(r=>Array.isArray(r.workspaces)?r.workspaces[0]:r.workspaces).filter(Boolean); }
+  async function loadWorkspaces() { const rows=checked(await db.from('workspace_members').select('workspace_id,workspaces(id,name,type,invite_code,created_by,currency_code)').eq('user_id',state.user.id))||[]; state.workspaces=rows.map(r=>Array.isArray(r.workspaces)?r.workspaces[0]:r.workspaces).filter(Boolean); }
   async function joinWorkspace(event) {
     event.preventDefault(); const form=event.currentTarget, code=new FormData(form).get('code').trim().toUpperCase();
     try { const id=checked(await db.rpc('krst_join_workspace',{code})); await loadWorkspaces(); state.workspace=state.workspaces.find(w=>w.id===id); sessionStorage.setItem(`krst-active-${state.user.id}`,id); await loadWorkspace(); closeOverlay('workspace-overlay'); form.reset(); notice('Joined workspace.'); } catch(error) { notice(`Could not join workspace: ${error.message}`,true,()=>form.requestSubmit()); }
@@ -406,7 +462,7 @@
     if (event.target.closest('#tutorial-close,#tutorial-skip')) { finishTour(); return; }
     if (event.target.closest('#tutorial-next')) { if(tourStep<tourSteps.length-1){tourStep++;renderTour();$('#tutorial-next').focus();}else finishTour(); }
   });
-  document.addEventListener('submit', event => { if (event.target.id==='transaction-form') saveTransaction(event); if (event.target.id==='category-form') saveCategory(event); if (event.target.id==='wallet-form') saveWallet(event); if (event.target.id==='profile-form') saveProfile(event); if (event.target.id==='goal-form') saveGoal(event); if(event.target.classList.contains('goal-contribution-form'))contributeToGoal(event); if(event.target.id==='recurring-form')saveRecurring(event); if (event.target.id==='create-workspace-form') createWorkspace(event); if (event.target.id==='join-workspace-form') joinWorkspace(event); });
+  document.addEventListener('submit', event => { if (event.target.id==='transaction-form') saveTransaction(event); if (event.target.id==='category-form') saveCategory(event); if (event.target.id==='wallet-form') saveWallet(event); if (event.target.id==='profile-form') saveProfile(event); if(event.target.id==='email-form')saveEmail(event); if(event.target.id==='password-form')savePassword(event);if(event.target.id==='delete-account-form')deleteAccount(event);if(event.target.id==='workspace-preferences-form')saveWorkspacePreferences(event);if (event.target.id==='goal-form') saveGoal(event); if(event.target.classList.contains('goal-contribution-form'))contributeToGoal(event); if(event.target.id==='recurring-form')saveRecurring(event); if (event.target.id==='create-workspace-form') createWorkspace(event); if (event.target.id==='join-workspace-form') joinWorkspace(event); });
   document.addEventListener('input', event => { if(event.target.id==='transaction-search') $('#transaction-list').innerHTML=transactionRows(filteredTransactions()); });
   document.addEventListener('change', event => { if(['transaction-filter','transaction-from','transaction-to'].includes(event.target.id)) $('#transaction-list').innerHTML=transactionRows(filteredTransactions()); if(event.target.matches('.member-role-select')) updateMemberRole(event.target.dataset.userId,event.target.value); if(event.target.id==='month-select'&&event.target.value){state.selectedMonth=event.target.value;loadWorkspace().catch(()=>{});} });
   document.addEventListener('keydown', event => { const dialog=document.querySelector('.tutorial-overlay:not([hidden]) .tutorial-card,.overlay:not([hidden]) .modal'); if(event.key==='Escape'){document.querySelectorAll('.overlay:not([hidden])').forEach(el=>closeOverlay(el.id));if(!$('#tutorial').hidden)finishTour();return;} if(event.key==='Tab'&&dialog){const items=[...dialog.querySelectorAll('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')].filter(el=>!el.hidden&&el.getClientRects().length);if(!items.length){event.preventDefault();dialog.focus();return;}const first=items[0],last=items.at(-1);if(!dialog.contains(document.activeElement)){event.preventDefault();(event.shiftKey?last:first).focus();}else if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}} });

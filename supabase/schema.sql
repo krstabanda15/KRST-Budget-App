@@ -1,4 +1,4 @@
-﻿-- KRST Budget schema. Apply in the Supabase SQL Editor for new or existing projects.
+-- KRST Budget schema. Apply in the Supabase SQL Editor for new or existing projects.
 create extension if not exists pgcrypto;
 create table if not exists public.profiles(id uuid primary key references auth.users(id) on delete cascade, full_name text, avatar_url text, created_at timestamptz not null default now());
 create table if not exists public.workspaces(id uuid primary key default gen_random_uuid(), name text not null, type text not null check(type in ('individual','shared')), invite_code text unique, created_by uuid not null references auth.users(id), created_at timestamptz not null default now(), check(type='shared' or invite_code is null));
@@ -172,3 +172,140 @@ grant select,insert,update,delete on public.recurring_transactions to authentica
 revoke all on function public.krst_add_goal_savings(uuid,numeric),public.krst_process_recurring(uuid) from public,anon;
 grant execute on function public.krst_add_goal_savings(uuid,numeric),public.krst_process_recurring(uuid) to authenticated;
 notify pgrst, 'reload schema';
+
+-- Account preferences and safe account removal. Currency is a workspace-wide
+-- display unit; changing it never converts stored amounts.
+alter table public.profiles add column if not exists time_zone text not null default 'Asia/Manila';
+alter table public.workspaces add column if not exists currency_code text not null default 'PHP';
+alter table public.workspaces drop constraint if exists workspaces_currency_code_check;
+alter table public.workspaces add constraint workspaces_currency_code_check check(currency_code in ('PHP','USD','SGD','AUD','EUR','GBP','JPY'));
+alter table public.transactions alter column logged_by_user_id drop not null;
+create or replace function public.krst_admin(wid uuid) returns boolean language sql stable security definer set search_path=public as $$ select exists(select 1 from public.workspace_members where workspace_id=wid and user_id=auth.uid() and role='admin') $$;
+drop policy if exists p_workspace_update on public.workspaces;
+create policy p_workspace_update on public.workspaces for update to authenticated using(public.krst_admin(id)) with check(public.krst_admin(id));
+
+create or replace function public.krst_prepare_account_deletion(target_user uuid)
+returns void language plpgsql security definer set search_path=public,auth as $$
+declare membership record; admin_id uuid; member_count integer;
+begin
+  if auth.role()<>'service_role' or target_user is null then raise exception 'Service role required'; end if;
+  for membership in
+    select wm.workspace_id,w.type from public.workspace_members wm join public.workspaces w on w.id=wm.workspace_id where wm.user_id=target_user
+  loop
+    select count(*) into member_count from public.workspace_members where workspace_id=membership.workspace_id;
+    if membership.type='individual' or member_count=1 then
+      delete from public.workspaces where id=membership.workspace_id;
+      continue;
+    end if;
+    select user_id into admin_id from public.workspace_members where workspace_id=membership.workspace_id and user_id<>target_user and role='admin' order by created_at limit 1;
+    if admin_id is null then
+      select user_id into admin_id from public.workspace_members where workspace_id=membership.workspace_id and user_id<>target_user order by created_at limit 1;
+      update public.workspace_members set role='admin' where workspace_id=membership.workspace_id and user_id=admin_id;
+    end if;
+    update public.wallets set owner_id=admin_id where workspace_id=membership.workspace_id and owner_id=target_user;
+    update public.transactions set logged_by_user_id=null where workspace_id=membership.workspace_id and logged_by_user_id=target_user;
+    update public.savings_goals set created_by=admin_id where workspace_id=membership.workspace_id and created_by=target_user;
+    update public.recurring_transactions set created_by=admin_id where workspace_id=membership.workspace_id and created_by=target_user;
+    update public.workspaces set created_by=admin_id where id=membership.workspace_id and created_by=target_user;
+    delete from public.workspace_members where workspace_id=membership.workspace_id and user_id=target_user;
+  end loop;
+end $$;
+revoke all on function public.krst_prepare_account_deletion(uuid) from public,anon,authenticated;
+grant execute on function public.krst_prepare_account_deletion(uuid) to service_role;
+
+-- Parent workspace deletion may cascade through its admin membership; only skip
+-- the last-admin guard for such cascading deletes.
+create or replace function public.krst_member_admin_guard() returns trigger language plpgsql security definer set search_path=public as $$ declare remaining_admins integer; begin
+  if tg_op='UPDATE' then
+    if new.workspace_id<>old.workspace_id or new.user_id<>old.user_id then raise exception 'Membership identity cannot be changed'; end if;
+    if old.role='admin' and new.role<>'admin' then
+      select count(*) into remaining_admins from public.workspace_members where workspace_id=old.workspace_id and user_id<>old.user_id and role='admin';
+      if remaining_admins=0 then raise exception 'A workspace must keep at least one admin'; end if;
+    end if;
+    return new;
+  end if;
+  if pg_trigger_depth()>1 then return old; end if;
+  if old.role='admin' then
+    select count(*) into remaining_admins from public.workspace_members where workspace_id=old.workspace_id and user_id<>old.user_id and role='admin';
+    if remaining_admins=0 then raise exception 'A workspace must keep at least one admin'; end if;
+  end if;
+  return old;
+end $$;
+
+create or replace function public.krst_prepare_account_deletion(target_user uuid)
+returns void language plpgsql security definer set search_path=public,auth as $$
+declare membership record; admin_id uuid; member_count integer;
+begin
+  if auth.role()<>'service_role' or target_user is null then raise exception 'Service role required'; end if;
+  for membership in
+    select wm.workspace_id,w.type from public.workspace_members wm join public.workspaces w on w.id=wm.workspace_id where wm.user_id=target_user
+  loop
+    select count(*) into member_count from public.workspace_members where workspace_id=membership.workspace_id;
+    if membership.type='individual' or member_count=1 then
+      delete from public.workspaces where id=membership.workspace_id;
+      continue;
+    end if;
+    select user_id into admin_id from public.workspace_members where workspace_id=membership.workspace_id and user_id<>target_user and role='admin' order by created_at limit 1;
+    if admin_id is null then
+      select user_id into admin_id from public.workspace_members where workspace_id=membership.workspace_id and user_id<>target_user order by created_at limit 1;
+      update public.workspace_members set role='admin' where workspace_id=membership.workspace_id and user_id=admin_id;
+    end if;
+    delete from public.recurring_transactions where workspace_id=membership.workspace_id and wallet_id in (select id from public.wallets where workspace_id=membership.workspace_id and owner_id=target_user and is_private);
+    delete from public.transactions where workspace_id=membership.workspace_id and (wallet_id in (select id from public.wallets where workspace_id=membership.workspace_id and owner_id=target_user and is_private) or transfer_id in (select transfer_id from public.transactions where workspace_id=membership.workspace_id and wallet_id in (select id from public.wallets where workspace_id=membership.workspace_id and owner_id=target_user and is_private) and transfer_id is not null));
+    delete from public.wallets where workspace_id=membership.workspace_id and owner_id=target_user and is_private;
+    update public.wallets set owner_id=admin_id where workspace_id=membership.workspace_id and owner_id=target_user;
+    update public.transactions set logged_by_user_id=null where workspace_id=membership.workspace_id and logged_by_user_id=target_user;
+    update public.savings_goals set created_by=admin_id where workspace_id=membership.workspace_id and created_by=target_user;
+    update public.recurring_transactions set created_by=admin_id where workspace_id=membership.workspace_id and created_by=target_user;
+    update public.workspaces set created_by=admin_id where id=membership.workspace_id and created_by=target_user;
+    delete from public.workspace_members where workspace_id=membership.workspace_id and user_id=target_user;
+  end loop;
+end $$;
+alter table public.profiles drop constraint if exists profiles_time_zone_check;
+alter table public.profiles add constraint profiles_time_zone_check check(time_zone in ('Asia/Manila','Asia/Singapore','Asia/Tokyo','Asia/Dubai','Europe/London','Europe/Paris','America/New_York','America/Los_Angeles','Australia/Sydney','UTC'));
+alter table public.workspaces drop constraint if exists workspaces_currency_code_check;
+alter table public.workspaces add constraint workspaces_currency_code_check check(currency_code in ('PHP','USD','SGD','AUD','EUR','GBP','JPY','MYR','IDR','INR','CAD','CNY','NZD'));
+alter table public.profiles drop constraint if exists profiles_time_zone_check;
+alter table public.profiles add constraint profiles_time_zone_check check(time_zone in ('Asia/Manila','Asia/Singapore','Asia/Kuala_Lumpur','Asia/Jakarta','Asia/Tokyo','Asia/Seoul','Asia/Kolkata','Asia/Dubai','Europe/London','Europe/Paris','Europe/Berlin','America/New_York','America/Toronto','America/Chicago','America/Los_Angeles','Australia/Sydney','Pacific/Auckland','UTC'));
+
+-- Include orphaned references from members removed before account deletion.
+create or replace function public.krst_prepare_account_deletion(target_user uuid)
+returns void language plpgsql security definer set search_path=public,auth as $$
+declare membership record; admin_id uuid; member_count integer;
+begin
+  if auth.role()<>'service_role' or target_user is null then raise exception 'Service role required'; end if;
+  for membership in
+    select w.id as workspace_id,w.type,exists(select 1 from public.workspace_members m where m.workspace_id=w.id and m.user_id=target_user) as target_is_member
+    from public.workspaces w
+    where exists(select 1 from public.workspace_members m where m.workspace_id=w.id and m.user_id=target_user)
+      or w.created_by=target_user
+      or exists(select 1 from public.wallets x where x.workspace_id=w.id and x.owner_id=target_user)
+      or exists(select 1 from public.transactions x where x.workspace_id=w.id and x.logged_by_user_id=target_user)
+      or exists(select 1 from public.savings_goals x where x.workspace_id=w.id and x.created_by=target_user)
+      or exists(select 1 from public.recurring_transactions x where x.workspace_id=w.id and x.created_by=target_user)
+  loop
+    select count(*) into member_count from public.workspace_members where workspace_id=membership.workspace_id;
+    if membership.type='individual' or (membership.target_is_member and member_count=1) then
+      delete from public.workspaces where id=membership.workspace_id;
+      continue;
+    end if;
+    select user_id into admin_id from public.workspace_members where workspace_id=membership.workspace_id and user_id<>target_user and role='admin' order by created_at limit 1;
+    if admin_id is null then
+      select user_id into admin_id from public.workspace_members where workspace_id=membership.workspace_id and user_id<>target_user order by created_at limit 1;
+      if admin_id is null then
+        delete from public.workspaces where id=membership.workspace_id;
+        continue;
+      end if;
+      update public.workspace_members set role='admin' where workspace_id=membership.workspace_id and user_id=admin_id;
+    end if;
+    delete from public.recurring_transactions where workspace_id=membership.workspace_id and wallet_id in (select id from public.wallets where workspace_id=membership.workspace_id and owner_id=target_user and is_private);
+    delete from public.transactions where workspace_id=membership.workspace_id and (wallet_id in (select id from public.wallets where workspace_id=membership.workspace_id and owner_id=target_user and is_private) or transfer_id in (select transfer_id from public.transactions where workspace_id=membership.workspace_id and wallet_id in (select id from public.wallets where workspace_id=membership.workspace_id and owner_id=target_user and is_private) and transfer_id is not null));
+    delete from public.wallets where workspace_id=membership.workspace_id and owner_id=target_user and is_private;
+    update public.wallets set owner_id=admin_id where workspace_id=membership.workspace_id and owner_id=target_user;
+    update public.transactions set logged_by_user_id=null where workspace_id=membership.workspace_id and logged_by_user_id=target_user;
+    update public.savings_goals set created_by=admin_id where workspace_id=membership.workspace_id and created_by=target_user;
+    update public.recurring_transactions set created_by=admin_id where workspace_id=membership.workspace_id and created_by=target_user;
+    update public.workspaces set created_by=admin_id where id=membership.workspace_id and created_by=target_user;
+    if membership.target_is_member then delete from public.workspace_members where workspace_id=membership.workspace_id and user_id=target_user; end if;
+  end loop;
+end $$;
