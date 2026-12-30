@@ -70,3 +70,37 @@ header{margin-bottom:30px}.eyebrow{color:#7f8b7f;font-size:10px;letter-spacing:1
 .notice-retry:focus-visible{outline-color:currentColor!important}
 @media(forced-colors:active){.track>div{forced-color-adjust:none;background:Highlight!important}.mobile-nav,.sidebar,.modal,.goal-card{forced-color-adjust:auto}}
 .danger-zone{border-color:#e7c9c2;background:#fffdfc}.danger-zone h3{color:#9d443b}.danger-button{border:1px solid #b94f45;background:#b94f45;color:#fff;font-weight:700;border-radius:10px;padding:11px 14px}.danger-button:hover{background:#963e36}.settings-form code{padding:2px 5px;border-radius:5px;background:#f0f2ed;color:#435645;font-size:.92em}.form-control select{width:100%;min-width:0;border:1px solid #e7eae3;border-radius:10px;padding:11px;color:#405044;background:#fff}
+
+/* Small motion cues for navigation and feedback. */
+.summary-periods button{transition:background-color .18s ease,border-color .18s ease,color .18s ease,transform .18s ease}.summary-periods button:hover{transform:translateY(-1px)}
+#monthly-spend.summary-change{animation:summary-arrive .24s ease both}
+.track>div{transition:width .42s cubic-bezier(.2,.7,.2,1)}
+.add-button{transition:transform .18s ease,box-shadow .18s ease,background-color .18s ease}.add-button:hover{transform:translateY(-2px);box-shadow:0 9px 22px #27382b42}.add-button:active{transform:scale(.97)}
+.budget-row,.transaction,.manager-row{transition:background-color .18s ease,transform .18s ease}.budget-row:hover,.transaction:hover{background-color:#f8faf6}.tx-action,.small-save,.save,.workspace,.mobile-nav a{transition:background-color .18s ease,color .18s ease,transform .18s ease}.tx-action:active,.small-save:active,.save:active{transform:scale(.97)}
+.overlay:not([hidden]){animation:overlay-arrive .18s ease both}.overlay:not([hidden]) .modal{animation:modal-arrive .24s cubic-bezier(.2,.75,.25,1) both}
+#secondary-view:not([hidden]){animation:view-arrive .22s ease both}
+@keyframes summary-arrive{from{opacity:.55;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+@keyframes overlay-arrive{from{opacity:0}to{opacity:1}}
+@keyframes modal-arrive{from{opacity:.85;transform:translateY(10px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}
+@keyframes view-arrive{from{opacity:.65;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+/* Shared motion language across forms, navigation, content, and feedback. */
+a,button,input,select,textarea{transition:color .18s ease,background-color .18s ease,border-color .18s ease,box-shadow .18s ease,transform .18s ease}
+button:not(:disabled):hover{filter:brightness(.98)}
+button:not(:disabled):active{transform:scale(.98)}
+button:disabled{cursor:wait;opacity:.68}
+:focus-visible{outline:3px solid #8da88b;outline-offset:2px}
+.auth-screen:not([hidden]) .auth-card{animation:card-enter .38s cubic-bezier(.2,.75,.25,1) both}
+.auth-input:focus,.form-control input:focus,.form-control select:focus,.transaction-filters input:focus,.transaction-filters select:focus,.settings-form input:focus{box-shadow:0 0 0 4px #8da88b24;transform:translateY(-1px)}
+.sidebar nav a{transition:color .18s ease,background-color .18s ease,transform .18s ease}.sidebar nav a:hover{transform:translateX(3px);background:#f3f6f1;color:#405843}
+.workspace:hover,.balance-menu:hover{transform:translateY(-1px)}
+.overview>.balance,.overview>.budgets,.activity{animation:content-rise .38s cubic-bezier(.2,.75,.25,1) both}.overview>.budgets{animation-delay:.06s}.activity{animation-delay:.11s}
+.transaction,.budget-row,.manager-row,.goal-card{animation:content-rise .28s ease both}
+.transaction:nth-child(2),.budget-row:nth-child(2),.manager-row:nth-child(2),.goal-card:nth-child(2){animation-delay:.025s}.transaction:nth-child(3),.budget-row:nth-child(3),.manager-row:nth-child(3),.goal-card:nth-child(3){animation-delay:.05s}.transaction:nth-child(4),.budget-row:nth-child(4),.manager-row:nth-child(4),.goal-card:nth-child(4){animation-delay:.075s}.transaction:nth-child(5),.budget-row:nth-child(5),.manager-row:nth-child(5),.goal-card:nth-child(5){animation-delay:.1s}.transaction:nth-child(n+6),.budget-row:nth-child(n+6),.manager-row:nth-child(n+6),.goal-card:nth-child(n+6){animation-delay:.12s}
+.budgets,.transactions,.settings-form,.goal-card,.manager-row{transition:box-shadow .2s ease,border-color .2s ease,background-color .2s ease,transform .2s ease}.goal-card:hover,.manager-row:hover{transform:translateY(-2px);box-shadow:0 7px 18px #293a3010;border-color:#dce5da}
+.add-button span{transition:transform .2s ease}.add-button:hover span{transform:rotate(90deg)}
+.app-notice:not([hidden]){animation:notice-enter .24s cubic-bezier(.2,.75,.25,1) both}
+.tutorial-overlay:not([hidden]) .tutorial-card{animation:modal-arrive .3s cubic-bezier(.2,.75,.25,1) both}.tutorial-mark,.tutorial-dots span{transition:transform .2s ease,background-color .2s ease,width .2s ease}.tutorial-card .save:hover{transform:translateY(-1px)}
+.load-status:not([hidden]){animation:content-rise .2s ease both}
+@keyframes card-enter{from{opacity:0;transform:translateY(12px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+@keyframes content-rise{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}
+@keyframes notice-enter{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}

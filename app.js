@@ -243,7 +243,7 @@
     const spent=rows.reduce((sum,t)=>sum+Number(t.amount),0),limits=state.categories.reduce((sum,c)=>sum+Number(c.monthly_limit),0),monthActive=state.summaryPeriod==='month';
     const label=state.summaryPeriod==='today'?'TODAY’S SPENDING':state.summaryPeriod==='week'?'THIS WEEK’S SPENDING':'MONTHLY SPENDING';
     const detail=state.summaryPeriod==='today'?new Date(`${today}T12:00:00Z`).toLocaleDateString('en-PH',{weekday:'long',month:'short',day:'numeric',timeZone:'UTC'}):state.summaryPeriod==='week'?`${weekStart} – ${today}`:(limits?`of ${money(limits)}`:`spent in ${monthLabel}`);
-    $('.monthly small').textContent=label;$('#monthly-spend').innerHTML=`${money(spent)} <span>${esc(detail)}</span>`;$('#spend-progress').parentElement.hidden=!monthActive;$('#spend-progress').style.width=`${monthActive&&limits?Math.min(100,spent/limits*100):0}%`;
+    $('.monthly small').textContent=label;const summaryValue=$('#monthly-spend');summaryValue.innerHTML=`${money(spent)} <span>${esc(detail)}</span>`;summaryValue.classList.remove('summary-change');void summaryValue.offsetWidth;summaryValue.classList.add('summary-change');$('#spend-progress').parentElement.hidden=!monthActive;$('#spend-progress').style.width=`${monthActive&&limits?Math.min(100,spent/limits*100):0}%`;
     document.querySelectorAll('[data-summary-period]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.summaryPeriod===state.summaryPeriod)));
   }
   function fillTransactionSelectors() {
