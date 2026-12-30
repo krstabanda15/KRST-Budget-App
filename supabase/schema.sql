@@ -1,4 +1,4 @@
--- KRST Budget schema. Apply in the Supabase SQL Editor for new or existing projects.
+﻿-- KRST Budget schema. Apply in the Supabase SQL Editor for new or existing projects.
 create extension if not exists pgcrypto;
 create table if not exists public.profiles(id uuid primary key references auth.users(id) on delete cascade, full_name text, avatar_url text, created_at timestamptz not null default now());
 create table if not exists public.workspaces(id uuid primary key default gen_random_uuid(), name text not null, type text not null check(type in ('individual','shared')), invite_code text unique, created_by uuid not null references auth.users(id), created_at timestamptz not null default now(), check(type='shared' or invite_code is null));
@@ -12,7 +12,7 @@ do $$ begin
 end $$;
 create table if not exists public.wallets(id uuid primary key default gen_random_uuid(), workspace_id uuid not null references public.workspaces(id) on delete cascade, owner_id uuid not null references auth.users(id), name text not null, type text not null check(type in ('cash','bank','ewallet')), balance numeric(14,2) not null default 0, is_private boolean not null default false, archived_at timestamptz, created_at timestamptz not null default now());
 alter table public.wallets add column if not exists archived_at timestamptz;
-create table if not exists public.categories(id uuid primary key default gen_random_uuid(), workspace_id uuid not null references public.workspaces(id) on delete cascade, name text not null, icon text not null default '•', monthly_limit numeric(14,2) not null default 0 check(monthly_limit>=0), unique(workspace_id,name));
+create table if not exists public.categories(id uuid primary key default gen_random_uuid(), workspace_id uuid not null references public.workspaces(id) on delete cascade, name text not null, icon text not null default 'â€¢', monthly_limit numeric(14,2) not null default 0 check(monthly_limit>=0), unique(workspace_id,name));
 create table if not exists public.transactions(id uuid primary key default gen_random_uuid(), workspace_id uuid not null references public.workspaces(id) on delete cascade, wallet_id uuid not null references public.wallets(id), category_id uuid references public.categories(id) on delete set null, logged_by_user_id uuid not null references auth.users(id), type text not null check(type in ('expense','income','transfer')), amount numeric(14,2) not null check(amount>0), note text, transfer_id uuid, transaction_date date not null default current_date, created_at timestamptz not null default now());
 -- Upgrade existing installations before any index, backfill, or trigger references this column.
 alter table public.transactions add column if not exists transfer_id uuid;
@@ -97,6 +97,37 @@ create or replace function public.krst_rotate_invite_code(wid uuid) returns text
   update public.workspaces set invite_code=code where id=wid;
   return code;
 end $$;
+create table if not exists public.savings_goals(id uuid primary key default gen_random_uuid(), workspace_id uuid not null references public.workspaces(id) on delete cascade, name text not null, target_amount numeric(14,2) not null check(target_amount>0), saved_amount numeric(14,2) not null default 0 check(saved_amount>=0), target_date date, created_by uuid not null references auth.users(id), created_at timestamptz not null default now());
+create table if not exists public.recurring_transactions(id uuid primary key default gen_random_uuid(), workspace_id uuid not null references public.workspaces(id) on delete cascade, wallet_id uuid not null references public.wallets(id) on delete cascade, category_id uuid references public.categories(id) on delete set null, created_by uuid not null references auth.users(id), type text not null check(type in ('expense','income')), amount numeric(14,2) not null check(amount>0), note text, cadence text not null check(cadence in ('weekly','monthly')), next_run_date date not null, active boolean not null default true, created_at timestamptz not null default now());
+create index if not exists savings_goals_workspace_idx on public.savings_goals(workspace_id,created_at desc);
+create index if not exists recurring_transactions_workspace_due_idx on public.recurring_transactions(workspace_id,active,next_run_date);
+create or replace function public.krst_add_goal_savings(gid uuid, contribution numeric) returns numeric language plpgsql security definer set search_path=public as $$ declare total numeric(14,2); begin
+  if auth.uid() is null or contribution is null or contribution<=0 then raise exception 'Enter a positive contribution'; end if;
+  update public.savings_goals set saved_amount=saved_amount+contribution where id=gid and public.krst_editor(workspace_id) returning saved_amount into total;
+  if total is null then raise exception 'Savings goal not found or access denied'; end if;
+  return total;
+end $$;
+create or replace function public.krst_process_recurring(rid uuid) returns date language plpgsql security definer set search_path=public as $$ declare r public.recurring_transactions%rowtype; next_date date; begin
+  select * into r from public.recurring_transactions where id=rid for update;
+  if not found or auth.uid() is null or not public.krst_editor(r.workspace_id) then raise exception 'Recurring transaction not found or access denied'; end if;
+  if not r.active then raise exception 'This recurring transaction is paused'; end if;
+  if not public.krst_wallet_visible(r.workspace_id,(select owner_id from public.wallets where id=r.wallet_id),(select is_private from public.wallets where id=r.wallet_id)) then raise exception 'This wallet is not available to you'; end if;
+  insert into public.transactions(workspace_id,wallet_id,category_id,logged_by_user_id,type,amount,note,transaction_date)
+    values(r.workspace_id,r.wallet_id,r.category_id,auth.uid(),r.type,r.amount,r.note,r.next_run_date);
+  next_date=case when r.cadence='weekly' then r.next_run_date+7 else (r.next_run_date+interval '1 month')::date end;
+  update public.recurring_transactions set next_run_date=next_date where id=rid;
+  return next_date;
+end $$;
+alter table public.savings_goals enable row level security;
+alter table public.recurring_transactions enable row level security;
+drop policy if exists p_savings_goals_select on public.savings_goals; create policy p_savings_goals_select on public.savings_goals for select to authenticated using(public.krst_member(workspace_id));
+drop policy if exists p_savings_goals_insert on public.savings_goals; create policy p_savings_goals_insert on public.savings_goals for insert to authenticated with check(created_by=auth.uid() and public.krst_editor(workspace_id));
+drop policy if exists p_savings_goals_update on public.savings_goals; create policy p_savings_goals_update on public.savings_goals for update to authenticated using(public.krst_editor(workspace_id)) with check(public.krst_editor(workspace_id));
+drop policy if exists p_savings_goals_delete on public.savings_goals; create policy p_savings_goals_delete on public.savings_goals for delete to authenticated using(public.krst_editor(workspace_id));
+drop policy if exists p_recurring_transactions_select on public.recurring_transactions; create policy p_recurring_transactions_select on public.recurring_transactions for select to authenticated using(public.krst_editor(workspace_id) and exists(select 1 from public.wallets w where w.id=recurring_transactions.wallet_id and public.krst_wallet_visible(w.workspace_id,w.owner_id,w.is_private)));
+drop policy if exists p_recurring_transactions_insert on public.recurring_transactions; create policy p_recurring_transactions_insert on public.recurring_transactions for insert to authenticated with check(created_by=auth.uid() and public.krst_editor(workspace_id) and exists(select 1 from public.wallets w where w.id=recurring_transactions.wallet_id and w.workspace_id=recurring_transactions.workspace_id and public.krst_wallet_visible(w.workspace_id,w.owner_id,w.is_private)));
+drop policy if exists p_recurring_transactions_update on public.recurring_transactions; create policy p_recurring_transactions_update on public.recurring_transactions for update to authenticated using(public.krst_editor(workspace_id)) with check(public.krst_editor(workspace_id));
+drop policy if exists p_recurring_transactions_delete on public.recurring_transactions; create policy p_recurring_transactions_delete on public.recurring_transactions for delete to authenticated using(public.krst_editor(workspace_id));
 alter table public.profiles enable row level security; alter table public.workspaces enable row level security; alter table public.workspace_members enable row level security; alter table public.wallets enable row level security; alter table public.categories enable row level security; alter table public.transactions enable row level security;
 drop policy if exists p_profile_select on public.profiles; create policy p_profile_select on public.profiles for select to authenticated using(id=auth.uid() or exists(select 1 from public.workspace_members a join public.workspace_members b using(workspace_id) where a.user_id=auth.uid() and b.user_id=profiles.id));
 drop policy if exists p_profile_insert on public.profiles; create policy p_profile_insert on public.profiles for insert to authenticated with check(id=auth.uid());
@@ -136,4 +167,8 @@ drop policy if exists p_transaction_update on public.transactions; create policy
 drop policy if exists p_transaction_delete on public.transactions; create policy p_transaction_delete on public.transactions for delete to authenticated using(public.krst_editor(workspace_id));
 grant usage on schema public to authenticated; grant select,insert,update on public.profiles to authenticated; grant select,insert,update,delete on public.workspaces,public.workspace_members,public.wallets,public.categories,public.transactions to authenticated;
 grant execute on function public.krst_personal_workspace(text),public.krst_shared_workspace(text),public.krst_join_workspace(text),public.krst_rotate_invite_code(uuid) to authenticated;
+grant select,insert,delete on public.savings_goals to authenticated;
+grant select,insert,update,delete on public.recurring_transactions to authenticated;
+revoke all on function public.krst_add_goal_savings(uuid,numeric),public.krst_process_recurring(uuid) from public,anon;
+grant execute on function public.krst_add_goal_savings(uuid,numeric),public.krst_process_recurring(uuid) to authenticated;
 notify pgrst, 'reload schema';
