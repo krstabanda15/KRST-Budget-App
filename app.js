@@ -2,9 +2,10 @@
   'use strict';
   const $ = selector => document.querySelector(selector);
   document.querySelector('.sidebar nav a[href="#settings"]')?.insertAdjacentHTML('beforebegin','<a href="#analytics">▥ <span>Statistics</span></a>');
-  const db = window.supabase?.createClient && window.KRST_SUPABASE_URL && window.KRST_SUPABASE_PUBLISHABLE_KEY
+  const db = window.krstSupabaseClient || (window.supabase?.createClient && window.KRST_SUPABASE_URL && window.KRST_SUPABASE_PUBLISHABLE_KEY
     ? window.supabase.createClient(window.KRST_SUPABASE_URL, window.KRST_SUPABASE_PUBLISHABLE_KEY)
-    : null;
+    : null);
+  if (db) window.krstSupabaseClient = db;
   const budgetTools=window.KRSTBudgetTools;
   const state = { user: null, profile: null, workspaces: [], workspace: null, wallets: [], categories: [], transactions: [], members: [], spent: [], weekSpent: [], summaryPeriod:'today', goals: [], recurring: [], selectedMonth: '', transactionOffset: 0, transactionHasMore: false, loadingMoreTransactions: false, workspaceLoading: false, memberRole: 'viewer' };
   let initializingUser = null;
@@ -343,7 +344,8 @@
     }else{
       const first=upcoming[0],days=Math.round((Date.parse(`${first.next_run_date}T12:00:00Z`)-Date.parse(`${date}T12:00:00Z`))/86400000);
       $('#due-reminder-title').textContent=upcoming.length===1?`${labelFor(first)} is coming up`:'Reminders coming up this week';
-      $('#due-reminder-copy').textContent=upcoming.length===1?`${labelFor(first)} is ${days===0?'due today':`due in ${days===1?'1 day':`${days} days}` } (${first.next_run_date}).`:`${upcoming.length} recurring reminders are due within the next week: ${labels.join(', ')}${more}.`;
+      const dueText=days===0?'due today':`due in ${days===1?'1 day':`${days} days`}`;
+      $('#due-reminder-copy').textContent=upcoming.length===1?`${labelFor(first)} is ${dueText} (${first.next_run_date}).`:`${upcoming.length} recurring reminders are due within the next week: ${labels.join(', ')}${more}.`;
     }
     alert.hidden=false;
   }

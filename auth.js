@@ -51,9 +51,10 @@
     setMode('recover');
     emailInput.focus();
   });
-  client = window.supabase?.createClient && window.KRST_SUPABASE_URL && window.KRST_SUPABASE_PUBLISHABLE_KEY
+  client = window.krstSupabaseClient || (window.supabase?.createClient && window.KRST_SUPABASE_URL && window.KRST_SUPABASE_PUBLISHABLE_KEY
     ? window.supabase.createClient(window.KRST_SUPABASE_URL, window.KRST_SUPABASE_PUBLISHABLE_KEY)
-    : null;
+    : null);
+  if (client) window.krstSupabaseClient = client;
   client?.auth.onAuthStateChange(event => {
     if (event === 'PASSWORD_RECOVERY') {
       window.krstPasswordRecovery = true;
