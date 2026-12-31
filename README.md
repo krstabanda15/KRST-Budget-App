@@ -19,3 +19,20 @@ Currency is configured per workspace and changes display formatting only. Existi
 ## Budget helper
 
 The Budget helper is available from a floating button after sign-in. It runs in the browser and uses simple matching rules to answer common questions about workspace balances, spending, and budgets. It is not a generative AI chatbot and does not call an external AI service. No AI API key or Edge Function deployment is required.
+
+## Statistics, CSV import, and reminders
+
+- **Statistics** shows six months of spending bars and an income-versus-spending trend, plus selected-month budget-versus-actual comparisons and a spending-by-category list. Transfers are excluded from spending totals.
+- **Import CSV** is available from Transactions for workspace editors. Use columns `Date`, `Type`, `Amount`, `Wallet`, and optionally `Category`, `Note`. Dates must use `YYYY-MM-DD`; wallet and category names must match active workspace entries. KRST CSV exports include `Transfer ID` and `Direction` columns so both legs of a transfer can be imported together. The review screen reports invalid rows and skips exact duplicates by default.
+- **Recurring reminders** show an in-app alert when an active reminder is due or overdue while the app is open. Alerts are checked at sign-in/workspace load and every minute; no email or push provider is used.
+- **Offline transaction queue** stores new expenses, income, and complete transfer pairs in browser IndexedDB when offline. It retries on reconnect and when the app opens; queued rows show waiting, synced, or needs-attention status. Editing and deleting still require a connection. Up to 15 recently synced entries remain on the device as status history.
+
+## Automated checks
+
+Run the built-in Node.js test suite from the project root:
+
+```sh
+node --test
+```
+
+These checks cover CSV parsing/import validation, paired transfers, duplicate handling, monthly summaries, and source wiring for sign-in, transaction operations, workspace policies, and exports. They do not replace a live Supabase end-to-end test.
