@@ -16,6 +16,7 @@ create table if not exists public.categories(id uuid primary key default gen_ran
 create table if not exists public.transactions(id uuid primary key default gen_random_uuid(), workspace_id uuid not null references public.workspaces(id) on delete cascade, wallet_id uuid not null references public.wallets(id), category_id uuid references public.categories(id) on delete set null, logged_by_user_id uuid not null references auth.users(id), type text not null check(type in ('expense','income','transfer')), amount numeric(14,2) not null check(amount>0), note text, transfer_id uuid, transaction_date date not null default current_date, created_at timestamptz not null default now());
 -- Upgrade existing installations before any index, backfill, or trigger references this column.
 alter table public.transactions add column if not exists transfer_id uuid;
+alter table public.transactions add column if not exists income_source text;
 create or replace function public.krst_member(wid uuid) returns boolean language sql stable security definer set search_path=public as $$ select exists(select 1 from public.workspace_members where workspace_id=wid and user_id=auth.uid()) $$;
 create or replace function public.krst_editor(wid uuid) returns boolean language sql stable security definer set search_path=public as $$ select exists(select 1 from public.workspace_members where workspace_id=wid and user_id=auth.uid() and role in ('admin','contributor')) $$;
 create index if not exists transactions_transfer_id_idx on public.transactions(transfer_id) where transfer_id is not null;
@@ -101,6 +102,7 @@ create table if not exists public.savings_goals(id uuid primary key default gen_
 create table if not exists public.recurring_transactions(id uuid primary key default gen_random_uuid(), workspace_id uuid not null references public.workspaces(id) on delete cascade, wallet_id uuid not null references public.wallets(id) on delete cascade, category_id uuid references public.categories(id) on delete set null, created_by uuid not null references auth.users(id), type text not null check(type in ('expense','income')), amount numeric(14,2) not null check(amount>0), note text, cadence text not null check(cadence in ('weekly','monthly')), next_run_date date not null, active boolean not null default true, created_at timestamptz not null default now());
 create index if not exists savings_goals_workspace_idx on public.savings_goals(workspace_id,created_at desc);
 create index if not exists recurring_transactions_workspace_due_idx on public.recurring_transactions(workspace_id,active,next_run_date);
+alter table public.recurring_transactions add column if not exists income_source text;
 create or replace function public.krst_add_goal_savings(gid uuid, contribution numeric) returns numeric language plpgsql security definer set search_path=public as $$ declare total numeric(14,2); begin
   if auth.uid() is null or contribution is null or contribution<=0 then raise exception 'Enter a positive contribution'; end if;
   update public.savings_goals set saved_amount=saved_amount+contribution where id=gid and public.krst_editor(workspace_id) returning saved_amount into total;
@@ -112,8 +114,8 @@ create or replace function public.krst_process_recurring(rid uuid) returns date 
   if not found or auth.uid() is null or not public.krst_editor(r.workspace_id) then raise exception 'Recurring transaction not found or access denied'; end if;
   if not r.active then raise exception 'This recurring transaction is paused'; end if;
   if not public.krst_wallet_visible(r.workspace_id,(select owner_id from public.wallets where id=r.wallet_id),(select is_private from public.wallets where id=r.wallet_id)) then raise exception 'This wallet is not available to you'; end if;
-  insert into public.transactions(workspace_id,wallet_id,category_id,logged_by_user_id,type,amount,note,transaction_date)
-    values(r.workspace_id,r.wallet_id,r.category_id,auth.uid(),r.type,r.amount,r.note,r.next_run_date);
+  insert into public.transactions(workspace_id,wallet_id,category_id,income_source,logged_by_user_id,type,amount,note,transaction_date)
+    values(r.workspace_id,r.wallet_id,r.category_id,r.income_source,auth.uid(),r.type,r.amount,r.note,r.next_run_date);
   next_date=case when r.cadence='weekly' then r.next_run_date+7 else (r.next_run_date+interval '1 month')::date end;
   update public.recurring_transactions set next_run_date=next_date where id=rid;
   return next_date;

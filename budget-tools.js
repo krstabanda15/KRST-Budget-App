@@ -48,7 +48,7 @@
     return value.startsWith('[Transfer]') ? value : `[Transfer] ${value || 'Imported transfer'}`;
   };
   const transactionSignature = row => JSON.stringify([
-    row.transaction_date, row.type, Number(row.amount), row.wallet_id, row.category_id || null,
+    row.transaction_date, row.type, Number(row.amount), row.wallet_id, row.category_id || null, row.income_source || null,
     row.note || null, row.transfer_id || row.transfer_ref || null,
   ]);
 
@@ -62,6 +62,7 @@
     const amountColumn = findColumn('amount', 'value');
     const walletColumn = findColumn('wallet', 'account', 'walletname', 'accountname');
     const categoryColumn = findColumn('category', 'categoryname');
+    const incomeSourceColumn = findColumn('incomesource', 'source');
     const noteColumn = findColumn('note', 'description', 'memo');
     const transferIdColumn = findColumn('transferid', 'transfergroup');
     const directionColumn = findColumn('direction', 'transferdirection', 'leg');
@@ -93,7 +94,7 @@
       if (type === 'transfer' && !['expense', 'income'].includes(direction)) { issues.push(`Row ${rowNumber}: transfer Direction must be Expense (from wallet) or Income (to wallet).`); return; }
       if (type !== 'transfer' && direction) { issues.push(`Row ${rowNumber}: Direction is only used for transfers.`); return; }
       const storedType = type === 'transfer' ? direction : type;
-      parsed.push({ rowNumber, sourceType: type, transaction_date: date, type: storedType, amount, wallet_id: wallet.id, category_id: type === 'transfer' ? null : category?.id || null, note: canonicalNote(type, note), transfer_ref: type === 'transfer' ? transferRef : null });
+      parsed.push({ rowNumber, sourceType: type, transaction_date: date, type: storedType, amount, wallet_id: wallet.id, category_id: type === 'transfer' || type === 'income' ? null : category?.id || null, income_source: type === 'income' ? cell(incomeSourceColumn) || null : null, note: canonicalNote(type, note), transfer_ref: type === 'transfer' ? transferRef : null });
     });
 
     const transferGroups = new Map();

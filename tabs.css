@@ -271,7 +271,15 @@ button:disabled{cursor:wait;opacity:.68}
 .due-reminder-actions{display:flex;flex:none;align-items:center;gap:7px}
 .due-reminder-actions .small-save{min-height:40px;padding:9px 13px;background:#f3e7c7;color:#58451e}
 .due-reminder-dismiss{min-height:40px;padding:8px 10px;border:0;background:transparent;color:#766548;font-size:11px;font-weight:650}
-@media(max-width:520px){.due-reminder-alert{align-items:flex-start;flex-wrap:wrap;gap:9px;padding:12px}.due-reminder-alert>div:first-child{flex:1 1 100%}.due-reminder-actions{width:100%;justify-content:flex-end}}
+.spending-nudge-alert{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0 0 18px;padding:13px 15px;border:1px solid #cfe0cb;border-radius:14px;background:#f1f7ed;color:#35543a}
+.spending-nudge-alert[hidden]{display:none}
+.spending-nudge-alert strong{font-size:12px}
+.spending-nudge-alert p{margin:3px 0 0;color:#58735a;font-size:12px;line-height:1.4}
+.spending-nudge-alert.is-over{border-color:#edc7bc;background:#fff0ed;color:#8d4039}
+.spending-nudge-alert.is-over p{color:#9c554c}
+.spending-nudge-alert .due-reminder-actions .small-save{background:#dfebda;color:#35543a}
+.spending-nudge-alert.is-over .due-reminder-actions .small-save{background:#f5dcd5;color:#843e37}
+@media(max-width:520px){.due-reminder-alert,.spending-nudge-alert{align-items:flex-start;flex-wrap:wrap;gap:9px;padding:12px}.due-reminder-alert>div:first-child,.spending-nudge-alert>div:first-child{flex:1 1 100%}.due-reminder-actions{width:100%;justify-content:flex-end}}
 .budget-helper-panel{position:fixed;z-index:45;right:18px;bottom:24px;display:flex;flex-direction:column;width:min(390px,calc(100vw - 36px));height:min(570px,calc(100dvh - 48px));padding:0;overflow:hidden;border:1px solid #e1e8df;border-radius:20px;background:#fff;box-shadow:0 20px 65px #15251b38}
 .budget-helper-panel[hidden]{display:none}
 .budget-helper-header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:16px 17px;border-bottom:1px solid #e9eee7;background:#fbfcfa}
