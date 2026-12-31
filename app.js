@@ -24,7 +24,7 @@
   const money = value => new Intl.NumberFormat(currencyLocales[state.workspace?.currency_code]||'en-PH',{style:'currency',currency:state.workspace?.currency_code||'PHP',minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(value||0));
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   let noticeTimer;
-  function notice(message, error = false, retry = null) { const el=$('#app-notice'); el.replaceChildren(); const text=document.createElement('span'); text.textContent=message; el.append(text); if(retry){const button=document.createElement('button');button.type='button';button.className='notice-retry';button.textContent='Retry';button.addEventListener('click',()=>Promise.resolve().then(retry).catch(e=>notice(`Retry failed: ${e.message}`,true,retry)));el.append(button);} el.setAttribute('role',error?'alert':'status'); el.classList.toggle('notice-error',error);el.classList.toggle('notice-success',!error);el.classList.remove('notice-enter');void el.offsetWidth;el.classList.add('notice-enter'); el.hidden=false; clearTimeout(noticeTimer); noticeTimer=setTimeout(()=>{el.hidden=true;},retry?20000:5000); }
+  function notice(message, error = false, retry = null) { const el=$('#app-notice'); el.replaceChildren(); const text=document.createElement('span'); text.textContent=message; el.append(text); if(retry){const button=document.createElement('button');button.type='button';button.className='notice-retry';button.textContent='Retry';button.addEventListener('click',()=>Promise.resolve().then(retry).catch(e=>notice(`Retry failed: ${e.message}`,true,retry)));el.append(button);} el.setAttribute('role',error?'alert':'status'); el.classList.toggle('notice-error',error);el.classList.toggle('notice-success',!error);el.classList.remove('notice-enter');void el.offsetWidth;el.classList.add('notice-enter'); el.hidden=false; if(error&&/network|offline|failed to fetch|load failed|timed out|connection/i.test(String(message)))setConnectionStatus(false,false,true); clearTimeout(noticeTimer); noticeTimer=setTimeout(()=>{el.hidden=true;},retry?20000:5000); }
   function animateMoney(element,value){if(!element)return;const target=Number(value)||0,current=Number(element.dataset.displayedMoney??0);if(element.moneyFrame)cancelAnimationFrame(element.moneyFrame);const reduceMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;if(reduceMotion||current===target){element.textContent=money(target);element.dataset.displayedMoney=String(target);return;}const started=performance.now(),duration=520;const draw=now=>{const progress=Math.min(1,(now-started)/duration),eased=1-Math.pow(1-progress,3),shown=current+(target-current)*eased;element.textContent=money(shown);element.dataset.displayedMoney=String(shown);if(progress<1)element.moneyFrame=requestAnimationFrame(draw);else{element.textContent=money(target);element.dataset.displayedMoney=String(target);element.moneyFrame=null;}};element.moneyFrame=requestAnimationFrame(draw);}
   const IDLE_LIMIT_MS=15*60*1000, IDLE_WARNING_MS=60*1000;
   let idleTimer=null,idleCountdownTimer=null,idleLastActivity=0,idleWarningDeadline=0,idleReturnFocus=null,lastPointerActivity=0;
@@ -52,7 +52,7 @@
   function scheduleIdleWarning(){clearTimeout(idleTimer);if(!state.user||!$('#idle-warning').hidden)return;const remaining=IDLE_LIMIT_MS-(Date.now()-idleLastActivity);if(remaining<=IDLE_WARNING_MS){showIdleWarning();return;}idleTimer=setTimeout(showIdleWarning,remaining-IDLE_WARNING_MS);}
   function recordActivity(event){if(!state.user||!$('#idle-warning').hidden)return;if(event?.type==='pointermove'){const now=Date.now();if(now-lastPointerActivity<1200)return;lastPointerActivity=now;}idleLastActivity=Date.now();scheduleIdleWarning();}
   function continueIdleSession(){clearIdleTimers();$('#idle-warning').hidden=true;idleLastActivity=Date.now();scheduleIdleWarning();if(idleReturnFocus?.isConnected)idleReturnFocus.focus();else $('#app-main').focus?.();idleReturnFocus=null;}
-  function setSignedIn(yes) { $('#auth-screen').hidden = yes; $('.sidebar').hidden = !yes; $('#app-main').hidden = !yes; $('.mobile-nav').hidden = !yes; $('.add-button').hidden = !yes;if(yes){idleLastActivity=Date.now();scheduleIdleWarning();}else{clearIdleTimers();$('#idle-warning').hidden=true;} }
+  function setSignedIn(yes) { $('#auth-screen').hidden = yes; $('.sidebar').hidden = !yes; $('#app-main').hidden = !yes; $('.mobile-nav').hidden = !yes; $('.add-button').hidden = !yes;$('#budget-helper-open').hidden=!yes;if(!yes)$('#budget-helper-panel').hidden=true;if(yes){idleLastActivity=Date.now();scheduleIdleWarning();}else{clearIdleTimers();$('#idle-warning').hidden=true;} }
   function installHelpNavigation() {
     const side=$('.sidebar nav');
     if(side&&!side.querySelector('[href="#help"]'))side.insertAdjacentHTML('beforeend','<a href="#help">? <span>Help</span></a>');
@@ -255,6 +255,67 @@
     } catch(error) {if(printWindow&&!printWindow.closed)printWindow.close();notice(`Could not export transactions: ${error.message}`,true,()=>exportTransactions(format,format==='pdf'?window.open('','_blank'):null));}
     finally {document.querySelectorAll('[data-action="export-transactions"]').forEach(button=>{button.disabled=false;button.removeAttribute('aria-busy');});}
   }
+  async function exportWorkspaceBackup(button) {
+    if(!state.workspace)return;
+    button.disabled=true;button.setAttribute('aria-busy','true');
+    try {
+      const transactions=[];let offset=0,page=[];
+      do {
+        page=checked(await db.from('transactions').select('*').eq('workspace_id',state.workspace.id).order('created_at').order('id').range(offset,offset+999))||[];
+        transactions.push(...page);offset+=page.length;
+      } while(page.length===1000);
+      const backup={format:'krst-budget-workspace-backup',version:1,exported_at:new Date().toISOString(),workspace:{id:state.workspace.id,name:state.workspace.name,type:state.workspace.type,currency_code:state.workspace.currency_code||'PHP'},wallets:state.wallets,categories:state.categories,transactions,savings_goals:state.goals,recurring_transactions:state.recurring,workspace_members:state.members.map(({user_id,role})=>({user_id,role}))};
+      const blob=new Blob([JSON.stringify(backup,null,2)],{type:'application/json;charset=utf-8'}),url=URL.createObjectURL(blob),link=document.createElement('a');
+      const slug=String(state.workspace.name||'workspace').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'workspace';
+      link.href=url;link.download=`krst-${slug}-backup-${localDate()}.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      notice(`Workspace backup downloaded with ${transactions.length} transactions.`);
+    } catch(error) {notice(`Could not create workspace backup: ${error.message}`,true,()=>exportWorkspaceBackup(button));}
+    finally {button.disabled=false;button.removeAttribute('aria-busy');}
+  }
+  function setConnectionStatus(online,initial=false,requestFailed=false) {
+    const banner=$('#connection-status');if(!banner)return;
+    clearTimeout(setConnectionStatus.timer);
+    if(!online){banner.textContent=requestFailed?'Can’t reach KRST Budget right now. Keep this screen open; typed entries stay in place so you can retry.':'You’re offline. Saves can’t reach the server; keep this screen open and retry when you reconnect.';banner.classList.add('is-offline');banner.hidden=false;return;}
+    if(initial){banner.hidden=true;return;}
+    banner.textContent='Connection restored. If a save failed, your entry is still open so you can retry.';banner.classList.remove('is-offline');banner.hidden=false;
+    setConnectionStatus.timer=setTimeout(()=>{banner.hidden=true;},5000);
+  }
+  function addBudgetHelperMessage(text,kind='reply') {
+    const item=document.createElement('p');item.className=`budget-helper-bubble budget-helper-${kind}`;item.textContent=text;$('#budget-helper-messages').append(item);$('#budget-helper-messages').scrollTop=$('#budget-helper-messages').scrollHeight;
+  }
+  function budgetHelperReply(question) {
+    const q=question.toLowerCase(),wallets=state.wallets.filter(wallet=>!wallet.archived_at);
+    if(/\b(balance|wallets?|cash|money left)\b/.test(q)) {
+      if(!wallets.length)return 'There are no active wallets yet. Open Wallets and add one to start tracking balances.';
+      const total=wallets.reduce((sum,wallet)=>sum+Number(wallet.balance||0),0);
+      return `Your active wallets total ${money(total)}. ${wallets.map(wallet=>`${wallet.name}: ${money(wallet.balance)}`).join('; ')}.`;
+    }
+    if(/\b(today|this week|weekly|spent|spending|expense|expenses)\b/.test(q)) {
+      const rows=/\btoday\b/.test(q)?state.weekSpent.filter(item=>item.transaction_date===localDate()):/\b(week|weekly)\b/.test(q)?state.weekSpent:state.spent;
+      const total=rows.filter(item=>item.type==='expense'&&!String(item.note||'').startsWith('[Transfer]')).reduce((sum,item)=>sum+Number(item.amount||0),0);
+      const period=/\btoday\b/.test(q)?'today':/\b(week|weekly)\b/.test(q)?'this week':`in ${new Date(`${state.selectedMonth}-01T12:00:00Z`).toLocaleDateString('en',{month:'long',year:'numeric',timeZone:'UTC'})}`;
+      return `You’ve recorded ${money(total)} in expenses ${period}.`;
+    }
+    if(/\b(budget|budgets|category|categories|limit|limits)\b/.test(q)) {
+      if(!state.categories.length)return 'There are no budget categories yet. Open Budgets and add a category with a monthly limit.';
+      const rows=state.categories.map(category=>{const limit=Number(category.monthly_limit||0),spent=spentFor(category.id);return `${category.name}: ${money(spent)} spent${limit?` of ${money(limit)} (${Math.round(spent/limit*100)}%)`:'; no monthly limit set'}`;});
+      return `Your budget categories for the selected month: ${rows.join('; ')}.`;
+    }
+    if(/\b(transaction|transactions|log|record|income|transfer)\b/.test(q))return 'Tap Add transaction, choose Expense, Income, or Transfer, then enter the amount, wallet, and date. Transfers need both a From wallet and a To wallet.';
+    if(/\b(goal|goals|save|savings)\b/.test(q))return state.goals.length?`You have ${state.goals.length} savings ${state.goals.length===1?'goal':'goals'}. Open Budgets → Savings goals to see each target and progress.`:'You haven’t added a savings goal yet. Open Budgets and create one to track a target.';
+    if(/\b(recurring|repeat|bill|reminder)\b/.test(q))return 'Open Budgets → Recurring to add a reminder for a regular bill or income.';
+    if(/\b(export|backup|download)\b/.test(q))return 'Open Transactions and choose Export, or Full workspace backup (JSON) to download wallets, budgets, and other workspace records.';
+    return 'I can help with wallet balances, recorded spending, budgets, transactions, savings goals, recurring reminders, and exports. Try asking “How much have I spent this month?”';
+  }
+  function askBudgetHelperQuestion(question) {
+    if(!question||!state.workspace)return;
+    addBudgetHelperMessage(question,'question');addBudgetHelperMessage(budgetHelperReply(question));
+  }
+  function askBudgetHelper(event) {
+    event.preventDefault();const input=$('#budget-helper-question'),question=input.value.trim();if(!question)return;
+    input.value='';askBudgetHelperQuestion(question);
+  }
+  function openBudgetHelper() {const trigger=$('#budget-helper-open');trigger.setAttribute('aria-expanded','true');$('#budget-helper-panel').hidden=false;$('#budget-helper-question').focus();}
   function render() {
     const activeWallets=state.wallets.filter(w=>!w.archived_at), total=activeWallets.reduce((sum,w)=>sum+Number(w.balance),0);
     animateMoney($('#total'),total); $('#wallet-count').textContent=`${activeWallets.length} ${activeWallets.length===1?'wallet':'wallets'}`;
@@ -351,6 +412,11 @@
     } else if (name==='help') {
       view.innerHTML=`<div class="help-page"><div class="page-heading"><div><p>Quick guides for recording spending and using your budget.</p></div></div><section class="help-quickstart"><div><span class="help-kicker">QUICK START</span><h3>Log an unexpected expense</h3><p>For example, add a dinner you paid for today.</p></div><ol><li>Tap <b>Add transaction</b>.</li><li>Choose <b>Expense</b> and enter the amount.</li><li>Choose the wallet you paid from and a category such as <b>Food</b>.</li><li>Check the date, add an optional note, then save.</li></ol><button type="button" class="save" data-action="open-transaction">Add an expense</button></section><section class="help-guides" aria-label="How to use KRST Budget"><details class="help-topic"><summary>Record income or move money between wallets</summary><div class="help-answer"><p>For money received, choose <b>Income</b>, enter the amount, wallet, category, and date, then save.</p><p>For a transfer, choose <b>Transfer</b>, select the source and destination wallets, and enter the amount and date. Transfers are recorded as a matched pair, so deleting one side removes both. To correct a transfer, delete it and enter it again.</p></div></details><details class="help-topic"><summary>Set up wallets</summary><div class="help-answer"><p>Open <a href="#wallets">Wallets</a> to add cash, bank, or e-wallet accounts. Enter an opening balance when creating a wallet; after that, use transactions to change its balance. You can archive a wallet only after its balance is zero. Restore archived wallets from the Archived filter.</p><p>Private wallets are visible only to their owner in a shared workspace.</p></div></details><details class="help-topic"><summary>Categories, budgets, and savings goals</summary><div class="help-answer"><p>Open <a href="#budgets">Budgets</a> to add a category and set a monthly limit. A zero limit means no limit is set. Spending totals follow each transaction’s category and date.</p><p>Create a savings goal with a target amount and optional date, then use <b>Add savings</b> to update its progress. Goal contributions update the goal total; they do not create a wallet transaction.</p></div></details><details class="help-topic"><summary>Recurring reminders</summary><div class="help-answer"><p>On <a href="#transactions">Transactions</a>, create a weekly or monthly reminder and choose its next date, wallet, and amount. Reminders do not post automatically. When one is due, choose <b>Add to ledger</b> to create the transaction. Pause reminders you do not need right now, or delete them; deleting a reminder leaves past transactions intact.</p></div></details><details class="help-topic"><summary>Today, this week, and budget months</summary><div class="help-answer"><p>On Home, use <b>Today</b>, <b>This week</b>, or <b>Month</b> to change the spending summary. Choose a budget month to view that month’s category totals on Home and Budgets. A transaction’s own date determines which period includes it.</p></div></details><details class="help-topic"><summary>Export transactions</summary><div class="help-answer"><p>Open <a href="#transactions">Transactions</a> and choose Export, then CSV, Excel (.xls), or PDF. CSV and Excel download files. PDF opens the print dialog; choose your browser’s Save as PDF option. Exports include all transactions in the selected workspace.</p></div></details><details class="help-topic"><summary>Switch or share a workspace</summary><div class="help-answer"><p>Use the workspace button near the top to switch, create a shared workspace, or join with an invite code. In shared workspaces, admins manage members and workspace currency; contributors can record activity; viewers can look but cannot make changes. Only an admin can change member roles or rotate the invite code.</p></div></details><details class="help-topic"><summary>Email, password, and account recovery</summary><div class="help-answer"><p>Open <a href="#settings">Settings</a> and choose Edit beside the setting you want to change. Email changes may need confirmation. To reset a forgotten password, choose <b>Forgot password?</b> on the sign-in screen and follow the email link. Deleting an account is permanent and requires the current password.</p></div></details><details class="help-topic"><summary>Currency and time zone</summary><div class="help-answer"><p>Workspace currency is shared by its members and changes display formatting only; it does not convert saved amounts. Admins can change it in Settings. Your time zone is personal and can be edited with your profile settings; it affects the app’s current date and recurring due-date checks.</p></div></details><details class="help-topic"><summary>Supabase setup (for the app owner)</summary><div class="help-answer"><p>Apply the latest <code>supabase/schema.sql</code> in the project’s SQL Editor and set the project URL and publishable key in <code>supabase-config.js</code>. Password recovery requires the local and deployed app URLs under Authentication → URL Configuration → Redirect URLs. Account deletion requires the <code>delete-account</code> Edge Function to be deployed.</p></div></details></section></div>`;
     } else { view.innerHTML='<p class="empty-state">This page is unavailable.</p>'; }
+    if(name==='transactions'){
+      const backup=document.createElement('button');backup.type='button';backup.className='export-option';backup.textContent='Full workspace backup (JSON)';
+      backup.addEventListener('click',()=>{view.querySelector('.export-menu')?.removeAttribute('open');exportWorkspaceBackup(backup);});
+      view.querySelector('.export-options')?.append(backup);
+    }
   }
   function walletRows(scope, showActions = true) {
     const list=state.wallets.filter(w=>scope==='archived'?Boolean(w.archived_at):!w.archived_at&&(scope==='all'||(scope==='private'?w.is_private:!w.is_private)));
@@ -569,6 +635,14 @@
     if (event.target.closest('#tutorial-next')) { if(tourStep<tourSteps.length-1){tourStep++;renderTour();$('#tutorial-next').focus();}else finishTour(); }
   });
   document.addEventListener('submit', event => { if (event.target.id==='transaction-form') saveTransaction(event); if (event.target.id==='category-form') saveCategory(event); if (event.target.id==='wallet-form') saveWallet(event); if (event.target.id==='profile-form') saveProfile(event); if(event.target.id==='email-form')saveEmail(event); if(event.target.id==='password-form')savePassword(event);if(event.target.id==='delete-account-form')deleteAccount(event);if(event.target.id==='workspace-preferences-form')saveWorkspacePreferences(event);if (event.target.id==='goal-form') saveGoal(event); if(event.target.classList.contains('goal-contribution-form'))contributeToGoal(event); if(event.target.id==='recurring-form')saveRecurring(event); if (event.target.id==='create-workspace-form') createWorkspace(event); if (event.target.id==='join-workspace-form') joinWorkspace(event); });
+  $('#budget-helper-open').addEventListener('click',openBudgetHelper);
+  $('#budget-helper-close').addEventListener('click',()=>{$('#budget-helper-panel').hidden=true;$('#budget-helper-open').setAttribute('aria-expanded','false');$('#budget-helper-open').focus();});
+  $('#budget-helper-form').addEventListener('submit',askBudgetHelper);
+  $('#budget-helper-prompts').addEventListener('click',event=>{const prompt=event.target.closest('[data-helper-question]');if(prompt)askBudgetHelperQuestion(prompt.dataset.helperQuestion);});
+  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!$('#budget-helper-panel').hidden){$('#budget-helper-panel').hidden=true;$('#budget-helper-open').setAttribute('aria-expanded','false');$('#budget-helper-open').focus();}});
+  window.addEventListener('offline',()=>setConnectionStatus(false));
+  window.addEventListener('online',()=>setConnectionStatus(true));
+  setConnectionStatus(navigator.onLine!==false,true);
   document.addEventListener('input', event => { if(event.target.id==='transaction-search') $('#transaction-list').innerHTML=transactionRows(filteredTransactions());if(['amount','wallet','to-wallet','category','transaction-date'].includes(event.target.id)){event.target.removeAttribute('aria-invalid');const error=$(`#${event.target.id}-error`);if(error)error.textContent='';} });
   document.addEventListener('invalid',event=>{const messages={amount:'Enter an amount greater than zero.',wallet:'Choose a wallet.','to-wallet':'Choose a destination wallet.',category:'Choose a category.','transaction-date':'Choose a transaction date.'};const field=event.target;if(messages[field.id]){const error=$(`#${field.id}-error`);if(error)error.textContent=messages[field.id];field.setAttribute('aria-invalid','true');}},true);
   document.addEventListener('change', event => { if(['transaction-filter','transaction-from','transaction-to'].includes(event.target.id)) $('#transaction-list').innerHTML=transactionRows(filteredTransactions()); if(event.target.matches('.member-role-select')) updateMemberRole(event.target.dataset.userId,event.target.value); if(event.target.id==='month-select'&&event.target.value){state.selectedMonth=event.target.value;loadWorkspace().catch(()=>{});} });
