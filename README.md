@@ -1,8 +1,18 @@
 # KRST Budget
 
+## Project structure
+
+- `models/` contains reusable budget logic, Supabase browser configuration, and the app version.
+- `views/` contains the app stylesheets.
+- `controllers/` contains authentication, app behavior, and version display wiring.
+- `index.html` stays at the repository root as the static hosting entry point.
+- `supabase/` contains the database schema and Edge Function.
+
+The app currently displays **Version 1.0.0** on the sign-in screen and in the signed-in sidebar. Update `models/version.js` when preparing a new version.
+
 ## Supabase setup
 
-1. Apply `supabase/schema.sql` in the SQL Editor for the project configured in `supabase-config.js`.
+1. Apply `supabase/schema.sql` in the SQL Editor for the project configured in `models/supabase-config.js`.
 2. Deploy the account removal Edge Function from the repository root, replacing the placeholder with the project reference:
 
    ```sh
@@ -24,7 +34,7 @@ The Budget helper is available from a floating button after sign-in. It runs in 
 
 - **Statistics** shows six months of spending bars and an income-versus-spending trend, plus selected-month budget-versus-actual comparisons and a spending-by-category list. Transfers are excluded from spending totals.
 - **Import CSV** is available from Transactions for workspace editors. Use columns `Date`, `Type`, `Amount`, `Wallet`, and optionally `Category`, `Note`. Dates must use `YYYY-MM-DD`; wallet and category names must match active workspace entries. KRST CSV exports include `Transfer ID` and `Direction` columns so both legs of a transfer can be imported together. The review screen reports invalid rows and skips exact duplicates by default.
-- **Recurring reminders** show an in-app alert when an active reminder is due or overdue while the app is open. Alerts are checked at sign-in/workspace load and every minute; no email or push provider is used.
+- **Recurring reminders** show an in-app alert when an active reminder is due, overdue, or within seven days of its due date while the app is open. A monthly budget check-in gives a supportive or practical spending update. No email or push provider is used.
 - **Offline transaction queue** stores new expenses, income, and complete transfer pairs in browser IndexedDB when offline. It retries on reconnect and when the app opens; queued rows show waiting, synced, or needs-attention status. Editing and deleting still require a connection. Up to 15 recently synced entries remain on the device as status history.
 
 ## Automated checks

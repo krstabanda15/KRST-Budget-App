@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const tools = require('../budget-tools.js');
+const tools = require('../models/budget-tools.js');
 
 const wallets = [{ id: 'cash-id', name: 'Cash' }, { id: 'bank-id', name: 'Main, Bank' }];
 const categories = [{ id: 'food-id', name: 'Food' }];
@@ -66,9 +66,9 @@ test('monthly statistics exclude transfer legs and return income, spending and n
 
 test('app wiring protects workspace writes and includes requested feature entry points', () => {
   const root = path.resolve(__dirname, '..');
-  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'controllers', 'app.js'), 'utf8');
   const schema = fs.readFileSync(path.join(root, 'supabase', 'schema.sql'), 'utf8');
-  const auth = fs.readFileSync(path.join(root, 'auth.js'), 'utf8');
+  const auth = fs.readFileSync(path.join(root, 'controllers', 'auth.js'), 'utf8');
   assert.match(auth, /signInWithPassword/);
   assert.match(auth, /signUp\(/);
   assert.match(auth, /resetPasswordForEmail/);
