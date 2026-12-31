@@ -24,8 +24,35 @@
   const money = value => new Intl.NumberFormat(currencyLocales[state.workspace?.currency_code]||'en-PH',{style:'currency',currency:state.workspace?.currency_code||'PHP',minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(value||0));
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   let noticeTimer;
-  function notice(message, error = false, retry = null) { const el=$('#app-notice'); el.replaceChildren(); const text=document.createElement('span'); text.textContent=message; el.append(text); if(retry){const button=document.createElement('button');button.type='button';button.className='notice-retry';button.textContent='Retry';button.addEventListener('click',()=>Promise.resolve().then(retry).catch(e=>notice(`Retry failed: ${e.message}`,true,retry)));el.append(button);} el.setAttribute('role',error?'alert':'status'); el.classList.toggle('notice-error',error); el.hidden=false; clearTimeout(noticeTimer); noticeTimer=setTimeout(()=>{el.hidden=true;},retry?20000:5000); }
-  function setSignedIn(yes) { $('#auth-screen').hidden = yes; $('.sidebar').hidden = !yes; $('#app-main').hidden = !yes; $('.mobile-nav').hidden = !yes; $('.add-button').hidden = !yes; }
+  function notice(message, error = false, retry = null) { const el=$('#app-notice'); el.replaceChildren(); const text=document.createElement('span'); text.textContent=message; el.append(text); if(retry){const button=document.createElement('button');button.type='button';button.className='notice-retry';button.textContent='Retry';button.addEventListener('click',()=>Promise.resolve().then(retry).catch(e=>notice(`Retry failed: ${e.message}`,true,retry)));el.append(button);} el.setAttribute('role',error?'alert':'status'); el.classList.toggle('notice-error',error);el.classList.toggle('notice-success',!error);el.classList.remove('notice-enter');void el.offsetWidth;el.classList.add('notice-enter'); el.hidden=false; clearTimeout(noticeTimer); noticeTimer=setTimeout(()=>{el.hidden=true;},retry?20000:5000); }
+  function animateMoney(element,value){if(!element)return;const target=Number(value)||0,current=Number(element.dataset.displayedMoney??0);if(element.moneyFrame)cancelAnimationFrame(element.moneyFrame);const reduceMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;if(reduceMotion||current===target){element.textContent=money(target);element.dataset.displayedMoney=String(target);return;}const started=performance.now(),duration=520;const draw=now=>{const progress=Math.min(1,(now-started)/duration),eased=1-Math.pow(1-progress,3),shown=current+(target-current)*eased;element.textContent=money(shown);element.dataset.displayedMoney=String(shown);if(progress<1)element.moneyFrame=requestAnimationFrame(draw);else{element.textContent=money(target);element.dataset.displayedMoney=String(target);element.moneyFrame=null;}};element.moneyFrame=requestAnimationFrame(draw);}
+  const IDLE_LIMIT_MS=15*60*1000, IDLE_WARNING_MS=60*1000;
+  let idleTimer=null,idleCountdownTimer=null,idleLastActivity=0,idleWarningDeadline=0,idleReturnFocus=null,lastPointerActivity=0;
+  let pendingConfirmation=null;const confirmedForms=new WeakSet();
+  function requestConfirmation({title='Confirm this action?',copy='Please review this change before it is saved.',accept='Confirm',danger=false,onConfirm,onCancel}){if(pendingConfirmation)return;pendingConfirmation={onConfirm,onCancel,returnFocus:document.activeElement};$('#confirm-title').textContent=title;$('#confirm-copy').textContent=copy;$('#confirm-accept').textContent=accept;$('#confirm-accept').classList.toggle('danger-confirm',danger);$('#confirm-mark').textContent=danger?'!':'?';$('#confirm-mark').classList.toggle('danger-confirm',danger);$('#confirm-kicker').textContent=danger?'PLEASE CONFIRM':'CONFIRM ACTION';$('#confirm-overlay').hidden=false;$('#confirm-cancel').focus();}
+  function cancelConfirmation(){if(!pendingConfirmation)return;const pending=pendingConfirmation,returnFocus=pending.returnFocus;pendingConfirmation=null;$('#confirm-overlay').hidden=true;pending.onCancel?.();if(returnFocus?.isConnected)returnFocus.focus();}
+  async function acceptConfirmation(){if(!pendingConfirmation)return;const action=pendingConfirmation.onConfirm,returnFocus=pendingConfirmation.returnFocus;pendingConfirmation=null;$('#confirm-overlay').hidden=true;if(returnFocus?.isConnected)returnFocus.focus();try{await action();}catch(error){notice(`Could not complete that action: ${error.message}`,true);}}
+  function mutationFormDetails(form){const edit=form.id==='transaction-form'?$('#modal-title').textContent.startsWith('Edit'):Boolean(form.querySelector('[name="id"]')?.value);const definitions={
+    'transaction-form':{noun:$('#transaction-types .chosen')?.textContent.toLowerCase()||'transaction',verb:edit?'Update':'Add',accept:edit?'Save changes':'Add transaction'},
+    'category-form':{noun:'budget category',verb:edit?'Update':'Add',accept:edit?'Save changes':'Add category'},
+    'wallet-form':{noun:'wallet',verb:edit?'Update':'Add',accept:edit?'Save changes':'Add wallet'},
+    'profile-form':{noun:'profile',verb:'Update',accept:'Save profile'},'email-form':{noun:'account email',verb:'Update',accept:'Save email'},'password-form':{noun:'account password',verb:'Change',accept:'Save password'},
+    'delete-account-form':{noun:'KRST Budget account',verb:'Delete',accept:'Delete account',danger:true},'workspace-preferences-form':{noun:'workspace preferences',verb:'Update',accept:'Save preferences'},
+    'goal-form':{noun:'savings goal',verb:'Add',accept:'Create goal'},'recurring-form':{noun:'recurring reminder',verb:'Add',accept:'Create reminder'},
+    'create-workspace-form':{noun:'shared workspace',verb:'Create',accept:'Create workspace'},'join-workspace-form':{noun:'workspace membership',verb:'Join',accept:'Join workspace'}
+  };let detail=definitions[form.id];if(form.classList.contains('goal-contribution-form'))detail={noun:'savings contribution',verb:'Add',accept:'Add savings'};if(!detail)return null;
+    let title=`${detail.verb} ${detail.noun}?`,copy=`${detail.verb} this ${detail.noun}?`;if(form.id==='transaction-form'){const amount=Number(new FormData(form).get('amount')),type=$('#transaction-types .chosen')?.dataset.type||'expense',from=$('#wallet option:checked')?.textContent,to=$('#to-wallet option:checked')?.textContent,amountLabel=Number.isFinite(amount)&&amount>0?money(amount):'this amount';title=edit?'Update this transaction?':`Add this ${type}?`;copy=type==='transfer'?`Transfer ${amountLabel} from ${from||'the selected wallet'} to ${to||'the destination wallet'}?`:`${edit?'Save changes to':'Record'} ${amountLabel} ${type}${from?` in ${from}`:''}?`;}
+    if(form.id==='delete-account-form')copy='This permanently deletes your account and its associated data. Continue only if you’re sure.';
+    return{title:detail.danger?'Delete your account?':title,copy,accept:detail.accept,danger:Boolean(detail.danger)};
+  }
+  document.addEventListener('submit',event=>{const form=event.target;if(confirmedForms.has(form)){confirmedForms.delete(form);return;}const details=mutationFormDetails(form);if(!details)return;event.preventDefault();event.stopImmediatePropagation();const submitter=event.submitter;requestConfirmation({...details,onConfirm:()=>{confirmedForms.add(form);if(!form.reportValidity()){confirmedForms.delete(form);return;}form.requestSubmit(submitter||undefined);}});},true);
+  function clearIdleTimers(){clearTimeout(idleTimer);clearInterval(idleCountdownTimer);idleTimer=null;idleCountdownTimer=null;}
+  function updateIdleCountdown(){const remaining=Math.max(0,idleWarningDeadline-Date.now()),seconds=Math.ceil(remaining/1000);$('#idle-countdown').textContent=`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;if(remaining<=0){clearIdleTimers();$('#idle-warning').hidden=true;signOut();}}
+  function showIdleWarning(){if(!state.user||!$('#idle-warning').hidden)return;const remaining=IDLE_LIMIT_MS-(Date.now()-idleLastActivity);if(remaining<=0){signOut();return;}idleWarningDeadline=idleLastActivity+IDLE_LIMIT_MS;idleReturnFocus=document.activeElement;$('#idle-warning').hidden=false;updateIdleCountdown();idleCountdownTimer=setInterval(updateIdleCountdown,1000);$('#stay-signed-in').focus();}
+  function scheduleIdleWarning(){clearTimeout(idleTimer);if(!state.user||!$('#idle-warning').hidden)return;const remaining=IDLE_LIMIT_MS-(Date.now()-idleLastActivity);if(remaining<=IDLE_WARNING_MS){showIdleWarning();return;}idleTimer=setTimeout(showIdleWarning,remaining-IDLE_WARNING_MS);}
+  function recordActivity(event){if(!state.user||!$('#idle-warning').hidden)return;if(event?.type==='pointermove'){const now=Date.now();if(now-lastPointerActivity<1200)return;lastPointerActivity=now;}idleLastActivity=Date.now();scheduleIdleWarning();}
+  function continueIdleSession(){clearIdleTimers();$('#idle-warning').hidden=true;idleLastActivity=Date.now();scheduleIdleWarning();if(idleReturnFocus?.isConnected)idleReturnFocus.focus();else $('#app-main').focus?.();idleReturnFocus=null;}
+  function setSignedIn(yes) { $('#auth-screen').hidden = yes; $('.sidebar').hidden = !yes; $('#app-main').hidden = !yes; $('.mobile-nav').hidden = !yes; $('.add-button').hidden = !yes;if(yes){idleLastActivity=Date.now();scheduleIdleWarning();}else{clearIdleTimers();$('#idle-warning').hidden=true;} }
   function installHelpNavigation() {
     const side=$('.sidebar nav');
     if(side&&!side.querySelector('[href="#help"]'))side.insertAdjacentHTML('beforeend','<a href="#help">? <span>Help</span></a>');
@@ -58,9 +85,9 @@
     return type === 'individual' ? data : data?.[0]?.workspace_id;
   }
   const defaultCategories = [
-    { name:'Food', icon:'🍜', monthly_limit:0 }, { name:'Groceries', icon:'🛒', monthly_limit:0 },
-    { name:'Bills', icon:'🧾', monthly_limit:0 }, { name:'Transport', icon:'🚌', monthly_limit:0 },
-    { name:'Savings', icon:'🐷', monthly_limit:0 }
+    { name:'Food', icon:'●', monthly_limit:0 }, { name:'Groceries', icon:'▦', monthly_limit:0 },
+    { name:'Bills', icon:'▤', monthly_limit:0 }, { name:'Transport', icon:'↗', monthly_limit:0 },
+    { name:'Savings', icon:'◎', monthly_limit:0 }
   ];
   async function seedWorkspace(workspaceId) {
     const cats = checked(await db.from('categories').select('name').eq('workspace_id', workspaceId)) || [];
@@ -230,11 +257,20 @@
   }
   function render() {
     const activeWallets=state.wallets.filter(w=>!w.archived_at), total=activeWallets.reduce((sum,w)=>sum+Number(w.balance),0);
-    $('#total').textContent=money(total); $('#wallet-count').textContent=`${activeWallets.length} ${activeWallets.length===1?'wallet':'wallets'}`;
+    animateMoney($('#total'),total); $('#wallet-count').textContent=`${activeWallets.length} ${activeWallets.length===1?'wallet':'wallets'}`;
     $('#month-select').value=state.selectedMonth;renderSpendingSummary();
     $('#budget-preview').innerHTML=budgetRows(state.categories.slice(0,3)); $('#transactions').innerHTML=transactionRows(state.transactions.slice(0,8));
+    renderSetupChecklist();
     fillTransactionSelectors();
     if (!$('#secondary-view').hidden) renderPage(location.hash.slice(1) || 'home');
+  }
+  function renderSetupChecklist() {
+    const checklist=$('#setup-checklist');if(!checklist)return;
+    const complete={wallet:state.wallets.some(w=>!w.archived_at),budget:state.categories.some(c=>Number(c.monthly_limit)>0),transaction:state.transactions.some(t=>!String(t.note||'').startsWith('[Transfer]'))};
+    const done=Object.values(complete).filter(Boolean).length;
+    checklist.querySelectorAll('[data-setup]').forEach(item=>{const checked=complete[item.dataset.setup];item.classList.toggle('complete',checked);item.querySelector('button').setAttribute('aria-pressed',String(checked));});
+    $('#setup-progress').textContent=`${done} of 3 steps complete. ${done===3?'Your budget is ready to use.':'Complete these steps to make your dashboard useful.'}`;
+    checklist.hidden=done===3||localStorage.getItem(`krst-setup-hidden:${state.user?.id}`)==='yes';
   }
   function renderSpendingSummary() {
     const today=localDate(),weekStart=weekBounds(today).start,monthLabel=new Date(`${state.selectedMonth}-01T12:00:00Z`).toLocaleDateString('en-PH',{month:'long',year:'numeric',timeZone:'UTC'});
@@ -242,7 +278,8 @@
     const spent=rows.reduce((sum,t)=>sum+Number(t.amount),0),limits=state.categories.reduce((sum,c)=>sum+Number(c.monthly_limit),0),monthActive=state.summaryPeriod==='month';
     const label=state.summaryPeriod==='today'?'TODAY’S SPENDING':state.summaryPeriod==='week'?'THIS WEEK’S SPENDING':'MONTHLY SPENDING';
     const detail=state.summaryPeriod==='today'?new Date(`${today}T12:00:00Z`).toLocaleDateString('en-PH',{weekday:'long',month:'short',day:'numeric',timeZone:'UTC'}):state.summaryPeriod==='week'?`${weekStart} – ${today}`:(limits?`of ${money(limits)}`:`spent in ${monthLabel}`);
-    $('.monthly small').textContent=label;const summaryValue=$('#monthly-spend');summaryValue.innerHTML=`${money(spent)} <span>${esc(detail)}</span>`;summaryValue.classList.remove('summary-change');void summaryValue.offsetWidth;summaryValue.classList.add('summary-change');$('#spend-progress').parentElement.hidden=!monthActive;$('#spend-progress').style.width=`${monthActive&&limits?Math.min(100,spent/limits*100):0}%`;
+    $('.monthly small').textContent=label;const summaryValue=$('#monthly-spend');summaryValue.innerHTML=`<span class="money-animated" id="spend-value"></span> <span>${esc(detail)}</span>`;animateMoney($('#spend-value'),spent);summaryValue.classList.remove('summary-change');void summaryValue.offsetWidth;summaryValue.classList.add('summary-change');
+    const meter=$('#spend-meter'),track=$('#spend-meter-track');meter.hidden=!(monthActive&&limits>0);if(monthActive&&limits>0){const pct=Math.min(100,spent/limits*100);$('#spend-meter-label').textContent=`${money(spent)} of ${money(limits)} budgeted`;$('#spend-progress').style.width=`${pct}%`;track.setAttribute('aria-valuenow',String(Math.round(pct)));track.setAttribute('aria-valuetext',`${money(spent)} of ${money(limits)} budgeted`);}
     document.querySelectorAll('[data-summary-period]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.summaryPeriod===state.summaryPeriod)));
   }
   function fillTransactionSelectors() {
@@ -253,6 +290,7 @@
   function goPage(name) {
     const allowedPages = new Set(['home', 'transactions', 'budgets', 'wallets', 'settings', 'help']);
     if (!allowedPages.has(name)) name = 'home';
+    document.body.dataset.currentPage=name;
     const home=name==='home'; $('#home-overview').hidden=!home; $('#home-activity').hidden=!home; $('#secondary-view').hidden=home; $('.period-toolbar').hidden=!(home||name==='budgets'); $('.add-button').hidden=state.memberRole==='viewer';
     document.querySelectorAll('.sidebar nav a,.mobile-nav a').forEach(a=>{ const active=a.getAttribute('href')===`#${name}`; a.classList.toggle(a.closest('.mobile-nav')?'selected':'active',active); if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current'); });
     $('#greeting').textContent=home?greetingText():name[0].toUpperCase()+name.slice(1);
@@ -262,6 +300,7 @@
   function syncPageFromLocation() {
     const requested = location.hash.slice(1).toLowerCase();
     const page = ['home','transactions','budgets','wallets','settings','help'].includes(requested) ? requested : 'home';
+    document.body.dataset.currentPage=page;
     const home=page==='home'; $('#home-overview').hidden=!home; $('#home-activity').hidden=!home; $('#secondary-view').hidden=home; $('.period-toolbar').hidden=!(home||page==='budgets');
     document.querySelectorAll('.sidebar nav a,.mobile-nav a').forEach(a=>{ const active=a.getAttribute('href')===`#${page}`; a.classList.toggle(a.closest('.mobile-nav')?'selected':'active',active); if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current'); });
     $('#greeting').textContent=home?greetingText():page[0].toUpperCase()+page.slice(1);
@@ -320,15 +359,15 @@
   let overlayReturnFocus=null;
   function showOverlay(id) { overlayReturnFocus=document.activeElement; const overlay=$(`#${id}`); overlay.hidden=false; overlay.querySelector('.close')?.focus(); }
   function closeOverlay(id) { $(`#${id}`).hidden=true; if(id==='overlay'){pendingTransactionIds=null;editingTransactionId=null;} if(overlayReturnFocus?.isConnected)overlayReturnFocus.focus(); }
-  function openAddTransaction() { if(!state.wallets.some(w=>!w.archived_at)){notice('Add an active wallet first. The wallet form is ready for you.',true);goPage('wallets');$('#wallet-form [name="name"]')?.focus();return;}if(!state.categories.length){notice('Add a budget category first. The category form is ready for you.',true);goPage('budgets');$('#category-form [name="name"]')?.focus();return;}editingTransactionId=null;$('#transaction-form').reset();$('#modal-title').textContent='Add transaction';$('#save-transaction').textContent='Save transaction';transactionType('expense');$('#transaction-date').value=localDate();fillTransactionSelectors();showOverlay('overlay');$('#amount').focus(); }
-  function transactionType(type) { if(type==='transfer'&&state.wallets.filter(w=>!w.archived_at).length<2){notice('Add a second active wallet before recording a transfer.',true);type='expense';} document.querySelectorAll('#transaction-types button').forEach(b=>{const selected=b.dataset.type===type;b.classList.toggle('chosen',selected);b.setAttribute('aria-pressed',String(selected));}); const transfer=type==='transfer'; $('#category-wrap').hidden=transfer; $('#to-wallet-wrap').hidden=!transfer; $('#category').required=!transfer; $('#to-wallet').required=transfer; $('#modal-copy').textContent=transfer?'Move funds between two wallets.':`Log an ${type}.`; }
+  function openAddTransaction() { if(!state.wallets.some(w=>!w.archived_at)){notice('Add an active wallet first. The wallet form is ready for you.',true);goPage('wallets');$('#wallet-form [name="name"]')?.focus();return;}if(!state.categories.length){notice('Add a budget category first. The category form is ready for you.',true);goPage('budgets');$('#category-form [name="name"]')?.focus();return;}editingTransactionId=null;$('#transaction-form').reset();$('#modal-title').textContent='Add transaction';$('#save-transaction').textContent='Save transaction';transactionType('expense');$('#transaction-date').value=localDate();fillTransactionSelectors();$('#wallet').value=state.wallets.find(w=>!w.archived_at)?.id||'';$('#category').value=state.categories[0]?.id||'';['amount-error','wallet-error','to-wallet-error'].forEach(id=>{$(`#${id}`).textContent='';});showOverlay('overlay');$('#amount').focus(); }
+  function transactionType(type) { if(type==='transfer'&&state.wallets.filter(w=>!w.archived_at).length<2){notice('Add a second active wallet before recording a transfer.',true);type='expense';} document.querySelectorAll('#transaction-types button').forEach(b=>{const selected=b.dataset.type===type;b.classList.toggle('chosen',selected);b.setAttribute('aria-pressed',String(selected));}); const transfer=type==='transfer'; $('#category-wrap').hidden=transfer; $('#to-wallet-wrap').hidden=!transfer; $('#category').required=!transfer; $('#to-wallet').required=transfer; $('#wallet-label').textContent=transfer?'From wallet':'Wallet'; $('#modal-copy').textContent=transfer?'Move funds between two wallets.':`Log an ${type}.`;const other=state.wallets.find(w=>!w.archived_at&&w.id!==$('#wallet').value);if(transfer&&other)$('#to-wallet').value=other.id; }
   async function saveTransaction(event) {
     event.preventDefault(); const formElement=event.currentTarget, form=new FormData(formElement), type=$('#transaction-types .chosen').dataset.type, amount=Number(form.get('amount')), walletId=form.get('wallet'), categoryId=form.get('category'), note=String(form.get('note')||'').trim(), date=form.get('date');
-    if (!Number.isFinite(amount)||!(amount>0)) return; const button=$('#save-transaction'); button.disabled=true; if(!editingTransactionId&&!pendingTransactionIds)pendingTransactionIds=[crypto.randomUUID(),crypto.randomUUID()]; let transactionWritten=false;
+    if (!Number.isFinite(amount)||!(amount>0)) return; if(type==='transfer'&&form.get('toWallet')===walletId){$('#to-wallet-error').textContent='Choose a different destination wallet.';$('#to-wallet').setAttribute('aria-invalid','true');$('#to-wallet').focus();return;} ['amount','wallet','to-wallet'].forEach(id=>{$(`#${id}`).removeAttribute('aria-invalid');$(`#${id}-error`).textContent='';});const button=$('#save-transaction'),buttonLabel=button.textContent;button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='Saving…'; if(!editingTransactionId&&!pendingTransactionIds)pendingTransactionIds=[crypto.randomUUID(),crypto.randomUUID()]; let transactionWritten=false;
     try {
       if (type==='transfer') {
         if (editingTransactionId) throw new Error('Transfers must be deleted and re-entered to change them.');
-        const toId=form.get('toWallet'); if (toId===walletId) throw new Error('Choose two different wallets for a transfer.');
+        const toId=form.get('toWallet');
         const source=state.wallets.find(w=>w.id===walletId), destination=state.wallets.find(w=>w.id===toId);
         const safeTransferNote=(source?.is_private||destination?.is_private)?'Wallet transfer':(note||`${source?.name} → ${destination?.name}`);
         const transferNote=`[Transfer] ${safeTransferNote}`;
@@ -341,7 +380,7 @@
       }
       transactionWritten=true; const wasEditing=Boolean(editingTransactionId); await loadWorkspace(); editingTransactionId=null;pendingTransactionIds=null;formElement.reset();$('#transaction-date').value=localDate();transactionType('expense');$('#modal-title').textContent='Add transaction';$('#save-transaction').textContent='Save transaction';closeOverlay('overlay');notice(wasEditing?'Transaction updated.':'Transaction saved to Supabase.');
     } catch(error) { if(transactionWritten)notice(`Transaction saved, but the view could not refresh: ${error.message}`,true,async()=>{await loadWorkspace();editingTransactionId=null;pendingTransactionIds=null;formElement.reset();$('#transaction-date').value=localDate();transactionType('expense');closeOverlay('overlay');}); else notice(`Could not save transaction: ${error.message}. Your form is still open; retry is safe.`,true,()=>formElement.requestSubmit()); }
-    finally { button.disabled=false; }
+    finally { button.disabled=false;button.removeAttribute('aria-busy');button.textContent=buttonLabel; }
   }
   function editTransaction(id) {
     const item=state.transactions.find(row=>row.id===id); if(!item||item.transfer_id||String(item.note||'').startsWith('[Transfer]')) return;
@@ -349,28 +388,29 @@
     $('#amount').value=item.amount; $('#wallet').value=item.wallet_id; $('#category').value=item.category_id||''; $('#note').value=item.note||''; $('#transaction-date').value=item.transaction_date;
     $('#modal-title').textContent='Edit transaction'; $('#save-transaction').textContent='Save changes'; showOverlay('overlay'); $('#amount').focus();
   }
-  async function deleteTransaction(id) {
+  async function deleteTransaction(id,confirmed=false) {
     const item=state.transactions.find(row=>row.id===id); if(!item)return;
-    if(!confirm(item.transfer_id?'Delete this transfer from both wallets?':'Delete this transaction?')) return;
+    if(!confirmed)return requestConfirmation({title:item.transfer_id?'Delete this transfer?':'Delete this transaction?',copy:item.transfer_id?'This removes both transfer entries from the wallets.':'This transaction will be permanently removed from this workspace.',accept:'Delete transaction',danger:true,onConfirm:()=>deleteTransaction(id,true)});
     try {
       const query=db.from('transactions').delete().eq('workspace_id',state.workspace.id);
       checked(await (item.transfer_id?query.eq('transfer_id',item.transfer_id):query.eq('id',item.id)));
       await loadWorkspace(); notice(item.transfer_id?'Transfer deleted.':'Transaction deleted.');
     } catch(error) { notice(`Could not delete transaction: ${error.message}`,true,()=>deleteTransaction(id)); }
   }
-  async function updateMemberRole(userId, role) {
+  async function updateMemberRole(userId, role,confirmed=false) {
     if(state.memberRole!=='admin'||!['admin','contributor','viewer'].includes(role)) return;
+    const oldRole=state.members.find(member=>member.user_id===userId)?.role;if(!confirmed&&oldRole!==role)return requestConfirmation({title:'Update member access?',copy:`Change this member’s role from ${oldRole||'current role'} to ${role}?`,accept:'Update access',onConfirm:()=>updateMemberRole(userId,role,true),onCancel:()=>{const select=[...document.querySelectorAll('.member-role-select')].find(el=>el.dataset.userId===userId);if(select)select.value=oldRole||'viewer';}});
     try { checked(await db.from('workspace_members').update({role}).eq('workspace_id',state.workspace.id).eq('user_id',userId)); await loadWorkspace(); notice('Member role updated.'); }
     catch(error) { notice(`Could not update member role: ${error.message}`,true,()=>loadWorkspace()); }
   }
-  async function removeMember(userId) {
-    if(state.memberRole!=='admin'||userId===state.user.id||!confirm('Remove this member from the current workspace?')) return;
+  async function removeMember(userId,confirmed=false) {
+    if(state.memberRole!=='admin'||userId===state.user.id)return;if(!confirmed)return requestConfirmation({title:'Remove workspace member?',copy:'This person will lose access to the current shared budget.',accept:'Remove member',danger:true,onConfirm:()=>removeMember(userId,true)});
     try { checked(await db.from('workspace_members').delete().eq('workspace_id',state.workspace.id).eq('user_id',userId)); await loadWorkspace(); notice('Member removed from the workspace.'); }
     catch(error) { notice(`Could not remove member: ${error.message}`,true,()=>loadWorkspace()); }
   }
-  async function rotateInviteCode() {
+  async function rotateInviteCode(confirmed=false) {
     if(state.memberRole!=='admin'||!state.workspace?.invite_code)return;
-    if(!confirm('Create a new invite code? The current code will stop working.'))return;
+    if(!confirmed)return requestConfirmation({title:'Replace the invite code?',copy:'The current code will stop working. People will need the new code to join this workspace.',accept:'Replace code',danger:true,onConfirm:()=>rotateInviteCode(true)});
     try { checked(await db.rpc('krst_rotate_invite_code',{wid:state.workspace.id})); await loadWorkspaces(); state.workspace=state.workspaces.find(w=>w.id===state.workspace.id); await loadWorkspace(); notice('Invite code replaced.'); }
     catch(error) { notice(`Could not replace invite code: ${error.message}`,true,()=>loadWorkspace()); }
   }
@@ -438,8 +478,8 @@
     try{checked(await db.rpc('krst_add_goal_savings',{gid:id,contribution:amount}));await loadWorkspace();goPage('budgets');notice('Savings added to your goal.');}
     catch(error){notice(`Could not update savings goal: ${error.message}. Reload the goal before trying again.`,true,()=>loadWorkspace());}
   }
-  async function deleteGoal(id) {
-    if(!confirm('Delete this savings goal? Its progress will be removed.'))return;
+  async function deleteGoal(id,confirmed=false) {
+    if(!confirmed)return requestConfirmation({title:'Delete this savings goal?',copy:'Its saved progress will be removed from the workspace.',accept:'Delete goal',danger:true,onConfirm:()=>deleteGoal(id,true)});
     try{checked(await db.from('savings_goals').delete().eq('id',id).eq('workspace_id',state.workspace.id));await loadWorkspace();goPage('budgets');notice('Savings goal deleted.');}
     catch(error){notice(`Could not delete goal: ${error.message}`,true,()=>loadWorkspace());}
   }
@@ -451,17 +491,19 @@
     let saved=false;try{checked(await db.from('recurring_transactions').upsert(rule,{onConflict:'id',ignoreDuplicates:true}));saved=true;await loadWorkspace();delete form.dataset.operationId;form.reset();form.elements.next_run_date.value=localDate();goPage('transactions');notice('Recurring reminder created.');}
     catch(error){notice(saved?`Reminder saved, but the view could not refresh: ${error.message}`:`Could not create reminder: ${error.message}`,true,saved?async()=>{await loadWorkspace();delete form.dataset.operationId;form.reset();form.elements.next_run_date.value=localDate();goPage('transactions');}:()=>form.requestSubmit());}
   }
-  async function processRecurring(id) {
+  async function processRecurring(id,confirmed=false) {
+    const rule=state.recurring.find(row=>row.id===id);if(!rule)return;if(!confirmed)return requestConfirmation({title:'Add this recurring item?',copy:`Record ${money(rule.amount)} in the ledger now?`,accept:'Add to ledger',onConfirm:()=>processRecurring(id,true)});
     try{checked(await db.rpc('krst_process_recurring',{rid:id}));await loadWorkspace();goPage('transactions');notice('Recurring item added to the ledger.');}
     catch(error){notice(`Could not add recurring item: ${error.message}`,true,()=>loadWorkspace());}
   }
-  async function toggleRecurring(id) {
+  async function toggleRecurring(id,confirmed=false) {
     const rule=state.recurring.find(row=>row.id===id);if(!rule)return;
+    if(!confirmed)return requestConfirmation({title:rule.active?'Pause this reminder?':'Resume this reminder?',copy:rule.active?'This reminder will stop appearing as due until you resume it.':'This reminder will become active again.',accept:rule.active?'Pause reminder':'Resume reminder',onConfirm:()=>toggleRecurring(id,true)});
     try{checked(await db.from('recurring_transactions').update({active:!rule.active}).eq('id',id));await loadWorkspace();goPage('transactions');notice(rule.active?'Recurring reminder paused.':'Recurring reminder resumed.');}
     catch(error){notice(`Could not update reminder: ${error.message}`,true,()=>loadWorkspace());}
   }
-  async function deleteRecurring(id) {
-    if(!confirm('Delete this recurring reminder? Existing ledger entries will stay.'))return;
+  async function deleteRecurring(id,confirmed=false) {
+    if(!confirmed)return requestConfirmation({title:'Delete this reminder?',copy:'Existing ledger entries will stay. Only the recurring reminder will be removed.',accept:'Delete reminder',danger:true,onConfirm:()=>deleteRecurring(id,true)});
     try{checked(await db.from('recurring_transactions').delete().eq('id',id));await loadWorkspace();goPage('transactions');notice('Recurring reminder deleted.');}
     catch(error){notice(`Could not delete reminder: ${error.message}`,true,()=>loadWorkspace());}
   }
@@ -478,11 +520,11 @@
     catch(error) { notice(saved?`Saved, but the view could not refresh: ${error.message}`:`Could not save wallet: ${error.message}`,true,saved?async()=>{await loadWorkspace();delete form.dataset.operationId;editingWalletId=null;form.reset();goPage('wallets');}:()=>form.requestSubmit()); }
   }
   function editWallet(id) { const wallet=state.wallets.find(w=>w.id===id);if(!wallet||wallet.owner_id!==state.user.id)return;editingWalletId=id;document.querySelectorAll('.wallet-scope').forEach(b=>b.classList.toggle('active',b.dataset.scope==='all'));renderPage('wallets'); }
-  async function archiveWallet(id) {
+  async function archiveWallet(id,confirmed=false) {
     const wallet=state.wallets.find(w=>w.id===id);if(!wallet||wallet.owner_id!==state.user.id)return;
     const restoring=Boolean(wallet.archived_at);
     if(!restoring&&Number(wallet.balance)!==0)return notice('Move or spend this wallet’s remaining balance before archiving it.',true);
-    if(!confirm(restoring?'Restore this wallet?':'Archive this empty wallet? Its history will remain available.'))return;
+    if(!confirmed)return requestConfirmation({title:restoring?'Restore this wallet?':'Archive this wallet?',copy:restoring?'This wallet will become active again.':'Its transaction history will remain available, and it can be restored later.',accept:restoring?'Restore wallet':'Archive wallet',onConfirm:()=>archiveWallet(id,true)});
     try { checked(await db.from('wallets').update({archived_at:restoring?null:new Date().toISOString()}).eq('id',id)); editingWalletId=null; await loadWorkspace(); goPage('wallets'); notice(restoring?'Wallet restored.':'Wallet archived.'); }
     catch(error) { notice(`Could not update wallet: ${error.message}`,true,()=>loadWorkspace()); }
   }
@@ -497,12 +539,19 @@
     try { const id=checked(await db.rpc('krst_join_workspace',{code})); await loadWorkspaces(); state.workspace=state.workspaces.find(w=>w.id===id); sessionStorage.setItem(`krst-active-${state.user.id}`,id); await loadWorkspace(); closeOverlay('workspace-overlay'); form.reset(); notice('Joined workspace.'); } catch(error) { notice(`Could not join workspace: ${error.message}`,true,()=>form.requestSubmit()); }
   }
   function renderWorkspacePicker() { $('#workspace-list').innerHTML=state.workspaces.map(w=>`<button class="manager-row workspace-choice ${w.id===state.workspace?.id?'current':''}" data-workspace-id="${esc(w.id)}"><b>${esc(w.name)}</b><span>${w.type==='shared'?'Shared':'Personal'}${w.invite_code?` · ${esc(w.invite_code)}`:''}</span></button>`).join(''); }
-  async function signOut() { if (db) await db.auth.signOut(); }
+  async function signOut() { clearIdleTimers();$('#idle-warning').hidden=true;if(!db)return;try{const {error}=await db.auth.signOut();if(error)throw error;}catch(error){notice(`Could not sign out: ${error.message}`,true);if(state.user){idleLastActivity=Date.now();scheduleIdleWarning();}} }
   document.addEventListener('click', async event => {
+    if(event.target.closest('#confirm-cancel,#confirm-close')){cancelConfirmation();return;}
+    if(event.target.closest('#confirm-accept')){await acceptConfirmation();return;}
+    if(event.target.id==='confirm-overlay'){cancelConfirmation();return;}
+    if(event.target.closest('#stay-signed-in')){continueIdleSession();return;}
+    if(event.target.closest('#idle-sign-out')){clearIdleTimers();$('#idle-warning').hidden=true;await signOut();return;}
     if (event.target.classList.contains('overlay')) { closeOverlay(event.target.id); return; }
     const nav=event.target.closest('.sidebar nav a,.mobile-nav a'); if (nav) { event.preventDefault(); goPage(nav.hash.slice(1)); return; }
     if (event.target.closest('#see-all')) { event.preventDefault(); goPage('budgets'); return; }
     const summaryButton=event.target.closest('[data-summary-period]');if(summaryButton){state.summaryPeriod=summaryButton.dataset.summaryPeriod;renderSpendingSummary();return;}
+    const setupAction=event.target.closest('[data-setup-action]');if(setupAction){const target=setupAction.dataset.setupAction;if(target==='transaction')openAddTransaction();else{goPage(target==='wallet'?'wallets':'budgets');const field=target==='wallet'?'#wallet-form [name="name"]':'#category-form [name="name"]';requestAnimationFrame(()=>$(field)?.focus());}return;}
+    if(event.target.closest('#dismiss-setup')){localStorage.setItem(`krst-setup-hidden:${state.user.id}`,'yes');renderSetupChecklist();return;}
     if (event.target.closest('#open-modal')) { openAddTransaction(); return; }
     if (event.target.closest('#workspace-switcher')) { renderWorkspacePicker(); showOverlay('workspace-overlay'); return; }
     if (event.target.closest('#balance-menu')) { $('#quick-wallet-list').innerHTML=walletRows('all',false); showOverlay('balance-overlay'); return; }
@@ -520,9 +569,12 @@
     if (event.target.closest('#tutorial-next')) { if(tourStep<tourSteps.length-1){tourStep++;renderTour();$('#tutorial-next').focus();}else finishTour(); }
   });
   document.addEventListener('submit', event => { if (event.target.id==='transaction-form') saveTransaction(event); if (event.target.id==='category-form') saveCategory(event); if (event.target.id==='wallet-form') saveWallet(event); if (event.target.id==='profile-form') saveProfile(event); if(event.target.id==='email-form')saveEmail(event); if(event.target.id==='password-form')savePassword(event);if(event.target.id==='delete-account-form')deleteAccount(event);if(event.target.id==='workspace-preferences-form')saveWorkspacePreferences(event);if (event.target.id==='goal-form') saveGoal(event); if(event.target.classList.contains('goal-contribution-form'))contributeToGoal(event); if(event.target.id==='recurring-form')saveRecurring(event); if (event.target.id==='create-workspace-form') createWorkspace(event); if (event.target.id==='join-workspace-form') joinWorkspace(event); });
-  document.addEventListener('input', event => { if(event.target.id==='transaction-search') $('#transaction-list').innerHTML=transactionRows(filteredTransactions()); });
+  document.addEventListener('input', event => { if(event.target.id==='transaction-search') $('#transaction-list').innerHTML=transactionRows(filteredTransactions());if(['amount','wallet','to-wallet','category','transaction-date'].includes(event.target.id)){event.target.removeAttribute('aria-invalid');const error=$(`#${event.target.id}-error`);if(error)error.textContent='';} });
+  document.addEventListener('invalid',event=>{const messages={amount:'Enter an amount greater than zero.',wallet:'Choose a wallet.','to-wallet':'Choose a destination wallet.',category:'Choose a category.','transaction-date':'Choose a transaction date.'};const field=event.target;if(messages[field.id]){const error=$(`#${field.id}-error`);if(error)error.textContent=messages[field.id];field.setAttribute('aria-invalid','true');}},true);
   document.addEventListener('change', event => { if(['transaction-filter','transaction-from','transaction-to'].includes(event.target.id)) $('#transaction-list').innerHTML=transactionRows(filteredTransactions()); if(event.target.matches('.member-role-select')) updateMemberRole(event.target.dataset.userId,event.target.value); if(event.target.id==='month-select'&&event.target.value){state.selectedMonth=event.target.value;loadWorkspace().catch(()=>{});} });
-  document.addEventListener('keydown', event => { const dialog=document.querySelector('.tutorial-overlay:not([hidden]) .tutorial-card,.overlay:not([hidden]) .modal'); if(event.key==='Escape'){document.querySelectorAll('.overlay:not([hidden])').forEach(el=>closeOverlay(el.id));if(!$('#tutorial').hidden)finishTour();return;} if(event.key==='Tab'&&dialog){const items=[...dialog.querySelectorAll('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')].filter(el=>!el.hidden&&el.getClientRects().length);if(!items.length){event.preventDefault();dialog.focus();return;}const first=items[0],last=items.at(-1);if(!dialog.contains(document.activeElement)){event.preventDefault();(event.shiftKey?last:first).focus();}else if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}} });
+  document.addEventListener('keydown', event => { const dialog=!$('#idle-warning').hidden?$('#idle-warning .idle-warning-card'):!$('#confirm-overlay').hidden?$('#confirm-overlay .confirm-card'):document.querySelector('.tutorial-overlay:not([hidden]) .tutorial-card,.overlay:not([hidden]) .modal'); if(event.key==='Escape'){if(!$('#idle-warning').hidden){event.preventDefault();return;}if(!$('#confirm-overlay').hidden){cancelConfirmation();return;}document.querySelectorAll('.overlay:not([hidden])').forEach(el=>closeOverlay(el.id));if(!$('#tutorial').hidden)finishTour();return;} if(event.key==='Tab'&&dialog){const items=[...dialog.querySelectorAll('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')].filter(el=>!el.hidden&&el.getClientRects().length);if(!items.length){event.preventDefault();dialog.focus();return;}const first=items[0],last=items.at(-1);if(!dialog.contains(document.activeElement)){event.preventDefault();(event.shiftKey?last:first).focus();}else if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}} });
+  ['pointerdown','pointermove','keydown','touchstart','wheel','scroll','input','change'].forEach(type=>document.addEventListener(type,recordActivity,{passive:type==='touchstart'||type==='wheel'||type==='scroll'}));
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible'||!state.user||!$('#idle-warning').hidden)return;const remaining=IDLE_LIMIT_MS-(Date.now()-idleLastActivity);if(remaining<=0){clearIdleTimers();signOut();}else if(remaining<=IDLE_WARNING_MS)showIdleWarning();else scheduleIdleWarning();});
   window.addEventListener('popstate', syncPageFromLocation);
   window.addEventListener('hashchange', syncPageFromLocation);
   $('#auth-toggle').addEventListener('click', event => window.krstToggleAuth(event));
@@ -532,4 +584,5 @@
   if (!db) { $('#auth-error').textContent='Supabase did not load. Check your internet connection and reload.'; }
   else db.auth.getSession().then(({data,error}) => { if (error) notice(error.message,true); if (data?.session&&!window.krstPasswordRecovery) initialize(data.session); }).catch(error=>notice(`Supabase session could not load: ${error.message}`,true));
   window.krstApp={state,loadWorkspace,goPage};
+  window.krstConfirmAction=requestConfirmation;
 })();

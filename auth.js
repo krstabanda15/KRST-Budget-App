@@ -8,6 +8,7 @@
   const forgotButton = document.getElementById('forgot-password');
   let mode = 'login';
   let busy = false;
+  let authMutationConfirmed = false;
   let client = null;
   window.krstPasswordRecovery = /(?:^|&)type=recovery(?:&|$)/.test(window.location.hash.replace(/^#/,''));
   const setStatus = (message, kind = 'error') => {
@@ -65,6 +66,18 @@
   form.addEventListener('submit', async event => {
     event.preventDefault();
     event.stopImmediatePropagation();
+    if ((mode === 'register' || mode === 'update') && !authMutationConfirmed) {
+      if (!window.krstConfirmAction) { setStatus('Confirmation is not ready yet. Please try again.'); return; }
+      const registering = mode === 'register';
+      window.krstConfirmAction({
+        title: registering ? 'Create your account?' : 'Update your password?',
+        copy: registering ? 'Create a KRST Budget account with the name and email you entered?' : 'Save this new password for your KRST Budget account?',
+        accept: registering ? 'Create account' : 'Save password',
+        onConfirm: () => { authMutationConfirmed = true; form.requestSubmit(); }
+      });
+      return;
+    }
+    authMutationConfirmed = false;
     if (busy) return;
     const email = emailInput.value.trim();
     const password = passwordInput.value;
